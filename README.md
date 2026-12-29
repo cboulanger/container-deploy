@@ -49,3 +49,7 @@ Useful commands on the server: `systemctl --user status container-deploy-DOMAIN`
 | `Sources/ContainerDeploy` | The window, in SwiftUI |
 | `Sources/container-deploy-cli` | The same functions in the Terminal, for development |
 | `Tests` | Unit tests, `swift test` (needs Xcode) |
+
+## License
+
+[MIT](LICENSE)
