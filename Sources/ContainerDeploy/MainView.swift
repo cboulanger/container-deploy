@@ -97,7 +97,11 @@ struct UpdateBadge: View {
     var body: some View {
         if case .available(let built) = update {
             let time = built.map { "built " + $0.formatted(date: .abbreviated, time: .shortened) }
-            Label(short ? "Update" : ["Update available", time].compactMap { $0 }.joined(separator: ", "), systemImage: "arrow.up.circle.fill")
+            // Not a Label, whose icon gets the colour of the list
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.up")
+                Text(short ? "Update" : ["Update available", time].compactMap { $0 }.joined(separator: ", "))
+            }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 7).padding(.vertical, 2)
@@ -192,7 +196,12 @@ struct SiteView: View {
                 Text(addresses.isEmpty ? "No address" : addresses.joined(separator: ", "))
                 if !addresses.isEmpty && addresses != [profile.ipv4] { Text("instead of \(profile.ipv4)").foregroundStyle(.orange) }
             }
-            row("Updated by") { Text(profile.isExternal ? profile.updateCommand : "this app") }
+            row("Updated by") {
+                if profile.isExternal {
+                    Text(profile.updateCommand).textSelection(.enabled)
+                    Text("on the server").foregroundStyle(.secondary)
+                } else { Text("this app") }
+            }
         }
     }
 

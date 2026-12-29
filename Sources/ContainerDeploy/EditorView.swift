@@ -79,9 +79,9 @@ struct EditorView: View {
 
     private var ownCommand: some View {
         Section {
-            TextField("Update command", text: $profile.updateCommand, prompt: Text("~/app.example.org/manage.sh update"))
+            TextField("Update command on the server", text: $profile.updateCommand, prompt: Text("~/app.example.org/manage.sh update"))
             Toggle("The command asks for the password for sudo", isOn: $profile.updateNeedsPassword)
-            TextField("Command for messages", text: $profile.logCommand, prompt: Text("optional, such as journalctl -u NAME -n 300"))
+            TextField("Command for messages on the server", text: $profile.logCommand, prompt: Text("optional, such as journalctl -u NAME -n 300"))
             number("Port on the server", $profile.hostPort)
             health
         } footer: { Text("The app runs this command on the server and shows the state. It never touches the container, the web server or the DNS record.").foregroundStyle(.secondary) }

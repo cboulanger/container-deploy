@@ -253,7 +253,7 @@ public struct Deployer: Sendable {
         try Check.validate(p)
         let server = server(p)
         if p.isExternal {
-            try step("Run the update command")
+            try step("Run the update command on the server \(p.sshHost)")
             if p.updateNeedsPassword && (password.isEmpty || !Check.isSingleLine(password)) { throw DeployError("Enter your password for sudo on \(p.sshHost).") }
             try await server.run(Scripts.updateCommand(p.updateCommand, password: p.updateNeedsPassword ? password : nil))
             try await health(p, server)
@@ -306,7 +306,7 @@ public struct Deployer: Sendable {
 
     public func logs(_ p: Profile, lines: Int = 300) async throws -> String {
         try Check.validate(p)
-        if p.isExternal && !p.logCommand.isEmpty { return try await server(p).run("set +eu\n(\n\(p.logCommand)\n) 2>&1\n", quiet: true).output }
+        if p.isExternal && !p.logCommand.isEmpty { return try await server(p).run(Scripts.ownCommand(p.logCommand), quiet: true).output }
         return try await server(p).run(Scripts.logs(container: p.isExternal ? "" : p.unitName, port: p.hostPort, lines: lines), quiet: true).output
     }
 

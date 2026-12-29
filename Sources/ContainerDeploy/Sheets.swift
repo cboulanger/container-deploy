@@ -187,6 +187,7 @@ struct UpdateView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Update \(profile.domain)").font(.headline)
+            Text("This command runs on the server \(profile.sshHost):")
             Text(profile.updateCommand).font(.system(.body, design: .monospaced)).textSelection(.enabled)
             PasswordField(host: profile.sshHost, password: $password)
             Text("sudo on the server reads the password from a file in memory, which is deleted when the command has ended.").font(.caption).foregroundStyle(.secondary)

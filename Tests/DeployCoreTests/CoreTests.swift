@@ -228,6 +228,7 @@ final class DeployerTests: XCTestCase {
         XCTAssertTrue(missing.contains("Enter your password"))
         XCTAssertEqual(runner.calls.count, 0)
         try await deployer.update(p, password: "sudo-password")
+        XCTAssertTrue(runner.calls[0].input.contains("$HOME/.local/bin"))
         XCTAssertTrue(runner.calls[0].input.contains("sudo-password"))
         XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("sudo-password") } })
     }

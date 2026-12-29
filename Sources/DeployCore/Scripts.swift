@@ -142,12 +142,17 @@ enum Scripts {
         """# + directories.map { "[ -e \(Shell.quote($0)) ] || mkdir -p \(Shell.quote($0)) || fail \(Shell.quote("The directory \($0) does not exist, and can't be created without administrator rights. Create it on the server."))\n" }.joined()
     }
 
+    /// Own programs of the user, such as podman-compose. A login adds these directories, a command through SSH doesn't
+    static let ownPrograms = #"for own in "$HOME/bin" "$HOME/.local/bin"; do [ ! -d "$own" ] || PATH="$own:$PATH"; done"# + "\n"
+
+    /// Runs a command of the profile as the user would after a login, without the settings of the preamble
+    static func ownCommand(_ command: String) -> String { ownPrograms + "umask 022\nset +eu\n(\n\(command)\n) </dev/null 2>&1\n" }
+
     /// Runs the own update command of a site. If it calls sudo, sudo gets the password from a file in memory,
     /// which only this user can read and which is gone when the command has ended
     static func updateCommand(_ command: String, password: String?) -> String {
-        // Without the settings of the preamble, as in a login of the user
-        guard let password else { return "umask 022\nset +eu\n(\n\(command)\n) </dev/null\n" }
-        return Shell.assignments([("password", password)]) + #"""
+        guard let password else { return ownCommand(command) }
+        return ownPrograms + Shell.assignments([("password", password)]) + #"""
         [ -d "$XDG_RUNTIME_DIR" ] || fail "The server has no directory in memory for the user ($XDG_RUNTIME_DIR)."
         real=$(command -v sudo) || fail "There is no sudo on the server."
         dir=$(mktemp -d "$XDG_RUNTIME_DIR/container-deploy.XXXXXX")
