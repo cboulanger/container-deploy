@@ -1,0 +1,327 @@
+import Foundation
+
+/// Scripts for the server, for any POSIX shell. Values come only through Shell.assignments
+enum Scripts {
+    static let preamble = """
+    set -eu
+    umask 077
+    export LC_ALL=C PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin:/snap/bin"
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    fail() { printf '%s\\n' "$1" >&2; exit 1; }
+
+    """
+
+    /// Looks at the server and changes nothing
+    static func facts(domain: String) -> String {
+        Shell.assignments([("domain", domain), ("marker", Files.marker)]) + #"""
+        fact() { printf 'fact %s=%s\n' "$1" "$2"; }
+        have() { command -v "$1" >/dev/null 2>&1; }
+        flag() { name=$1; shift; if "$@" >/dev/null 2>&1; then fact "$name" 1; else fact "$name" 0; fi; }
+        fact uid "$(id -u)"
+        fact user "$(id -un)"
+        fact home "$HOME"
+        have podman && { fact podman "$(podman --version | sed 's/[^0-9]*//')"; fact podman_path "$(command -v podman)"; }
+        have nginx && fact nginx "$(nginx -v 2>&1 | sed -n 's#.*nginx/\([0-9.]*\).*#\1#p')"
+        # Post-quantum key exchange needs OpenSSL 3.5
+        have nginx && nginx -V 2>&1 | grep -Eq 'OpenSSL (3\.([5-9]|[1-9][0-9])|[4-9])' && fact pqc 1
+        flag certbot have certbot
+        flag curl have curl
+        flag caddy have caddy
+        flag apt have apt-get
+        flag systemd have systemctl
+        flag nginx_active systemctl is-active nginx
+        flag caddy_active systemctl is-active caddy
+        flag linger test -e "/var/lib/systemd/linger/$(id -un)"
+        flag sudo_free sudo -n true
+        flag ipv6 test -s /proc/net/if_inet6
+        flag selinux selinuxenabled
+        # Ports that are in use, and those of sites that are only stopped
+        fact ports "$( { ss -ltnH 2>/dev/null | awk '{ n = split($4, a, ":"); print a[n] }'
+            cat "$HOME"/.config/systemd/user/container-deploy-*.service 2>/dev/null | sed -n 's/.*"127\.0\.0\.1:\([0-9]*\):.*/\1/p'
+            cat /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf 2>/dev/null | sed -n 's/.*proxy_pass *http:..[a-z0-9.]*:\([0-9]*\).*/\1/p'; } | sort -nu | tr '\n' ' ')"
+        unit="$HOME/.config/systemd/user/container-deploy-$domain.service"
+        if [ -e "$unit" ]; then
+            fact installed 1
+            fact port "$(sed -n 's/.*"127\.0\.0\.1:\([0-9]*\):.*/\1/p' "$unit" | head -n 1)"
+        fi
+        for file in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
+            [ -r "$file" ] && [ -f "$file" ] || continue
+            # One directive in each line, without comments
+            text=$(sed 's/#.*//' "$file" | tr ';{}' '\n\n\n')
+            if printf '%s\n' "$text" | awk -v d="$domain" '$1 == "server_name" { for (i = 2; i <= NF; i++) if ($i == d) f = 1 } END { exit !f }'; then
+                head -n 1 "$file" | grep -qF "$marker" || fact conflict "$file"
+                continue
+            fi
+            listens=$(printf '%s\n' "$text" | awk '$1 == "listen" && $2 ~ /(^|:)443$/')
+            [ -z "$listens" ] || fact nginx_tls 1
+            case "$listens" in *http2*) fact nginx_http2 1 ;; esac
+        done
+        exit 0
+        """#
+    }
+
+    /// Administrator: installs missing packages and lets services of the user start without a login
+    static func prepare(packages: [String], user: String) -> String {
+        Shell.assignments([("packages", packages.joined(separator: " ")), ("user", user)]) + #"""
+        if [ -n "$packages" ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -q
+            apt-get install -y -q $packages
+        fi
+        [ -e "/var/lib/systemd/linger/$user" ] || loginctl enable-linger "$user"
+        """#
+    }
+
+    static let waitForUserServices = #"""
+    tries=30
+    until systemctl --user show-environment >/dev/null 2>&1; do
+        tries=$((tries - 1))
+        [ $tries -gt 0 ] || fail "The services of the user do not run on this server (systemctl --user)."
+        sleep 1
+    done
+    """#
+
+    static func pull(image: String, current: String, unit: String) -> String {
+        Shell.assignments([("image", image), ("current", current), ("unit", unit)]) + #"""
+        podman pull -q "$image" >/dev/null || fail "The image $image could not be downloaded. If it is private, run \"podman login\" on the server once."
+        new=$(podman image inspect -f '{{.Id}}' "$image")
+        old=$(podman image inspect -f '{{.Id}}' "$current" 2>/dev/null || true)
+        if [ "$new" = "$old" ]; then echo "fact same=1"; else echo "fact same=0"; fi
+        if systemctl --user is-active -q "$unit"; then echo "fact active=1"; else echo "fact active=0"; fi
+        """#
+    }
+
+    /// Writes the files of a site into the home directory. Keeps secrets that are not given again
+    static func files(domain: String, unitName: String, unit: String, variables: String, secretNames: [String], secrets: String, directories: [String]) -> String {
+        Shell.assignments([
+            ("domain", domain), ("unit_name", unitName), ("unit", Shell.base64(unit)), ("variables", Shell.base64(variables)),
+            ("names", secretNames.joined(separator: " ")), ("secrets", Shell.base64(secrets)),
+        ]) + #"""
+        dir="$HOME/container-deploy/$domain"
+        units="$HOME/.config/systemd/user"
+        mkdir -p "$dir/backups" "$units"
+        : >"$dir/secrets.env.new"
+        missing=
+        for name in $names; do
+            line=$(printf %s "$secrets" | base64 -d | grep "^$name=" || grep "^$name=" "$dir/secrets.env" 2>/dev/null || true)
+            if [ -n "$line" ]; then printf '%s\n' "$line" >>"$dir/secrets.env.new"; else missing="$missing $name"; fi
+        done
+        [ -z "$missing" ] || fail "These secrets are not on the server yet. Enter them in the profile:$missing"
+        printf %s "$variables" | base64 -d >"$dir/variables.env.new"
+        printf %s "$unit" | base64 -d >"$dir/unit.new"
+        changed=0
+        replace() { if cmp -s "$1" "$2"; then unlink "$1"; else mv -f "$1" "$2"; changed=1; fi; }
+        replace "$dir/variables.env.new" "$dir/variables.env"
+        replace "$dir/secrets.env.new" "$dir/secrets.env"
+        replace "$dir/unit.new" "$units/$unit_name.service"
+        systemctl --user daemon-reload
+        systemctl --user enable -q "$unit_name.service"
+        echo "fact changed=$changed"
+
+        """# + directories.map { "[ -e \(Shell.quote($0)) ] || mkdir -p \(Shell.quote($0)) || fail \(Shell.quote("The directory \($0) does not exist, and can't be created without administrator rights. Create it on the server."))\n" }.joined()
+    }
+
+    static func backup(domain: String, container: String, command: String) -> String {
+        Shell.assignments([("domain", domain), ("container", container), ("command", command)]) + #"""
+        dir="$HOME/container-deploy/$domain/backups"
+        mkdir -p "$dir"
+        cd "$dir"
+        file="update-$(date +%Y-%m-%d-%H%M%S)"
+        if ! podman exec "$container" sh -c "$command" >unfinished; then fail "The backup command failed. Nothing was updated."; fi
+        [ -s unfinished ] || fail "The backup command wrote nothing. Nothing was updated."
+        mv unfinished "$file"
+        echo "Saved in $dir/$file ($(wc -c <"$file" | tr -d ' ') bytes)"
+        # Keep the last seven of them
+        ls -1 | grep '^update-[0-9-]*$' | sort -r | tail -n +8 | while read -r old; do unlink "./$old"; done
+        """#
+    }
+
+    /// Makes another image the present one, and starts the container again
+    static func start(image: String, current: String, previous: String, unit: String) -> String {
+        Shell.assignments([("image", image), ("current", current), ("previous", previous), ("unit", unit)]) + #"""
+        id() { podman image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+        new=$(id "$image"); old=$(id "$current"); oldest=$(id "$previous")
+        [ -n "$new" ] || fail "The image $image is not on the server."
+        if [ "$new" != "$old" ]; then
+            [ -z "$old" ] || podman tag "$old" "$previous"
+            podman tag "$new" "$current"
+        fi
+        systemctl --user reset-failed "$unit" 2>/dev/null || true
+        systemctl --user restart "$unit" || { journalctl --user -u "$unit" -n 30 --no-pager -o cat >&2 || true; fail "The container could not be started."; }
+        # Podman refuses this if another site uses the same image, and that is right
+        if [ -n "$oldest" ] && [ "$oldest" != "$new" ] && [ "$oldest" != "$(id "$previous")" ]; then podman rmi "$oldest" >/dev/null 2>&1 || true; fi
+        """#
+    }
+
+    static func health(domain: String, port: Int, path: String, timeout: Int, container: String) -> String {
+        Shell.assignments([("domain", domain), ("url", "http://127.0.0.1:\(port)\(path)"), ("timeout", String(timeout)), ("container", container)]) + #"""
+        end=$(($(date +%s) + timeout))
+        while :; do
+            code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' -H "Host: $domain" -H 'X-Forwarded-Proto: https' "$url" || true)
+            case "$code" in 2??|3??) echo "The application answers ($code)"; exit 0 ;; esac
+            [ "$(date +%s)" -lt "$end" ] || break
+            sleep 1
+        done
+        # The journal also has the messages of a container that has ended already
+        [ -z "$container" ] || journalctl --user "CONTAINER_NAME=$container" -n 30 --no-pager -o cat 2>/dev/null || podman logs --tail 30 "$container" 2>&1 || true
+        fail "The application does not answer at $url (last answer: $code)."
+        """#
+    }
+
+    static func logs(container: String, port: Int, lines: Int) -> String {
+        Shell.assignments([("container", container), ("port", String(port)), ("lines", String(lines))]) + findByPort + #"""
+        if [ -n "$container" ] && podman container exists "$container"; then podman logs --tail "$lines" "$container" 2>&1
+        else journalctl --user "CONTAINER_NAME=$container" -n "$lines" --no-pager 2>&1 || true
+        fi
+        """#
+    }
+
+    /// Sites with their own commands are found through their port
+    static let findByPort = #"""
+    if [ -z "$container" ]; then
+        container=$(podman ps -a --format '{{.Names}}|{{.Ports}}' | awk -F'|' -v p=":$port->" 'index($2, p) { print $1; exit }')
+    fi
+
+    """#
+
+    static func status(_ sites: [(domain: String, container: String, port: Int, path: String)]) -> String {
+        #"""
+        site() {
+            domain=$1 container=$2 port=$3 path=$4
+
+        """# + findByPort + #"""
+            state=; image=
+            if [ -n "$container" ] && podman container exists "$container"; then
+                state=$(podman container inspect -f '{{.State.Status}}' "$container")
+                image=$(podman container inspect -f '{{.ImageName}}|{{.State.StartedAt}}' "$container")
+            fi
+            code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Host: $domain" -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port$path" 2>/dev/null || true)
+            if podman image exists "localhost/container-deploy/$domain:previous"; then previous=1; else previous=0; fi
+            printf 'fact %s=%s\n' "$domain" "$state|$code|$previous|$image"
+        }
+
+        """# + sites.map { "site \(Shell.quote($0.domain)) \(Shell.quote($0.container)) \($0.port) \(Shell.quote($0.path))\n" }.joined()
+    }
+
+    // MARK: Proxy, with administrator rights
+
+    /// Writes a site, tests the whole configuration, and puts the former file back if the test fails
+    static let siteFunctions = #"""
+    own() { [ ! -e "$1" ] || head -n 1 "$1" | grep -qF "$marker" || fail "$1 was not written by this app, so it is left alone."; }
+    take_away() { [ -z "$link" ] || [ ! -L "$link" ] || unlink "$link"; [ ! -e "$file" ] || unlink "$file"; }
+    put() {
+        own "$file"
+        work=$(mktemp -d)
+        had=0; [ ! -e "$file" ] || { cp -p "$file" "$work/before"; had=1; }
+        printf %s "$1" | base64 -d >"$file"
+        chmod 644 "$file"
+        [ -z "$link" ] || ln -sfn "$file" "$link"
+        good=1; check >"$work/log" 2>&1 || good=0
+        if [ $good = 0 ]; then
+            cat "$work/log" >&2
+            if [ $had = 1 ]; then cp -p "$work/before" "$file"; else take_away; fi
+        fi
+        for name in before log; do [ ! -e "$work/$name" ] || unlink "$work/$name"; done
+        rmdir "$work"
+        if [ $good = 0 ]; then
+            fail "The configuration for the web server is not valid. The former one is back, and nothing was reloaded."
+        fi
+        apply
+    }
+
+    """#
+
+    static func nginxPlace(_ domain: String) -> String {
+        Shell.assignments([("domain", domain), ("marker", Files.marker)]) + #"""
+        # The name comes last in the alphabet, so that the site never becomes the one for unknown names
+        if [ -d /etc/nginx/sites-available ] && [ -d /etc/nginx/sites-enabled ]; then
+            file="/etc/nginx/sites-available/zz-$domain.conf"; link="/etc/nginx/sites-enabled/zz-$domain.conf"
+        else
+            file="/etc/nginx/conf.d/zz-$domain.conf"; link=
+        fi
+        check() { nginx -t; }
+        apply() { if systemctl is-active -q nginx; then systemctl reload nginx; else systemctl enable --now nginx; fi; sleep 1; }
+        check >/dev/null 2>&1 || { check || true; fail "The configuration of nginx has an error already. Correct it first. Nothing was changed."; }
+
+        """# + siteFunctions
+    }
+
+    static func nginx(domain: String, first: String, ecdsa: String, rsa: String, email: String, certbotOptions: [String]) -> String {
+        let account = email.isEmpty ? ["--register-unsafely-without-email"] : ["-m", email]
+        let arguments = (["certonly", "--non-interactive", "--agree-tos", "--webroot", "-w", "/var/www/container-deploy", "-d", domain, "--cert-name", domain,
+                          "--key-type", "ecdsa", "--deploy-hook", "systemctl reload nginx"] + account + certbotOptions).map(Shell.quote).joined(separator: " ")
+        return nginxPlace(domain)
+            + Shell.assignments([("first", Shell.base64(first)), ("ecdsa", Shell.base64(ecdsa)), ("rsa", Shell.base64(rsa))]) + #"""
+        cert="/etc/letsencrypt/live/$domain/fullchain.pem"
+        mkdir -p /var/www/container-deploy
+        chmod 755 /var/www /var/www/container-deploy
+        if [ ! -e "$cert" ]; then
+            put "$first"
+            # certbot creates directories for its answers, which nginx has to read
+            umask 022
+            echo "Trying to get a certificate"
+            certbot \#(arguments) --dry-run || fail "Let's Encrypt could not check the domain. The site has no HTTPS yet."
+            echo "Getting the certificate"
+            certbot \#(arguments) || fail "Let's Encrypt gave no certificate. The site has no HTTPS yet."
+            umask 077
+        fi
+        if openssl x509 -in "$cert" -noout -text | grep -q rsaEncryption; then put "$rsa"; else put "$ecdsa"; fi
+        renews=
+        for timer in certbot.timer snap.certbot.renew.timer; do
+            if systemctl cat "$timer" >/dev/null 2>&1; then systemctl enable -q --now "$timer"; renews=1; fi
+        done
+        [ -n "$renews" ] || echo "Warning: no timer renews the certificates on this server" >&2
+        """#
+    }
+
+    static func removeNginx(domain: String) -> String {
+        nginxPlace(domain) + #"""
+        own "$file"
+        take_away
+        check >/dev/null 2>&1
+        apply
+        if [ -e "/etc/letsencrypt/renewal/$domain.conf" ]; then certbot delete --non-interactive --cert-name "$domain"; fi
+        """#
+    }
+
+    static func caddyPlace(_ domain: String) -> String {
+        Shell.assignments([("domain", domain), ("marker", Files.marker)]) + #"""
+        main=/etc/caddy/Caddyfile
+        file="/etc/caddy/sites/$domain.caddy"; link=
+        check() { caddy validate --adapter caddyfile --config "$main"; }
+        apply() { if systemctl is-active -q caddy; then systemctl reload caddy; else systemctl enable --now caddy; fi; sleep 1; }
+        [ -e "$main" ] || fail "There is no $main."
+        check >/dev/null 2>&1 || { check || true; fail "The configuration of Caddy has an error already. Correct it first. Nothing was changed."; }
+
+        """# + siteFunctions
+    }
+
+    static func caddy(domain: String, site: String) -> String {
+        caddyPlace(domain) + Shell.assignments([("site", Shell.base64(site))]) + #"""
+        mkdir -p /etc/caddy/sites
+        chmod 755 /etc/caddy/sites
+        if ! grep -Eq '^import (/etc/caddy/)?sites/\*\.caddy' "$main"; then printf '\nimport sites/*.caddy\n' >>"$main"; fi
+        put "$site"
+        """#
+    }
+
+    static func removeCaddy(domain: String) -> String {
+        caddyPlace(domain) + #"""
+        own "$file"
+        take_away
+        apply
+        """#
+    }
+
+    static func removeContainer(domain: String, unit: String) -> String {
+        Shell.assignments([("domain", domain), ("unit", unit)]) + #"""
+        systemctl --user disable --now "$unit.service" 2>/dev/null || true
+        for file in "$HOME/.config/systemd/user/$unit.service" "$HOME/container-deploy/$domain/variables.env" "$HOME/container-deploy/$domain/secrets.env"; do
+            [ ! -e "$file" ] || unlink "$file"
+        done
+        systemctl --user daemon-reload
+        systemctl --user reset-failed "$unit.service" 2>/dev/null || true
+        podman rmi "localhost/container-deploy/$domain:current" "localhost/container-deploy/$domain:previous" >/dev/null 2>&1 || true
+        """#
+    }
+}

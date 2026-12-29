@@ -1,0 +1,240 @@
+import DeployCore
+import Foundation
+import SwiftUI
+
+/// One action, with its steps and its whole output
+struct Run {
+    enum State { case running, done, failed }
+    var title: String
+    var steps: [String] = []
+    var lines: [String] = []
+    var state = State.running
+    var message = ""
+    var offersRollBack = false
+    var logFile: URL?
+}
+
+/// What a sheet shows
+enum Sheet: Identifiable {
+    case editor(Profile, isNew: Bool)
+    case plan(Plan)
+    case logs(Profile, String)
+    case output(UUID)
+    case delete(Profile)
+
+    var id: String {
+        switch self {
+        case .editor(let p, _): "editor" + p.id.uuidString
+        case .plan(let plan): "plan" + plan.profile.id.uuidString
+        case .logs(let p, _): "logs" + p.id.uuidString
+        case .output(let id): "output" + id.uuidString
+        case .delete(let p): "delete" + p.id.uuidString
+        }
+    }
+}
+
+@MainActor
+final class Model: ObservableObject {
+    static let shared = Model()
+
+    @Published private(set) var profiles: [Profile] = []
+    @Published var selection: UUID?
+    @Published private(set) var statuses: [UUID: SiteStatus] = [:]
+    @Published private(set) var checking: Set<UUID> = []
+    @Published private(set) var runs: [UUID: Run] = [:]
+    @Published var sheet: Sheet?
+    @Published var problem: String?
+
+    /// New values of secrets, until the next deployment has stored them on the server. Never written to a file
+    private var newSecrets: [UUID: [String: String]] = [:]
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private let store: ProfileStore
+    private var settings = Settings()
+
+    private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        store = ProfileStore(directory: support.appendingPathComponent("Container Deploy/Profiles"))
+        settings.dnsScript = Bundle.main.path(forResource: "ionos-dns", ofType: "py") ?? ""
+        load()
+        selection = profiles.first?.id
+        refresh()
+    }
+
+    var selected: Profile? { profiles.first { $0.id == selection } }
+    var isRunning: Bool { runs.values.contains { $0.state == .running } }
+    var servers: [(name: String, profiles: [Profile])] {
+        Dictionary(grouping: profiles, by: \.sshHost).sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+
+    /// Two runs on one server could get in each other's way
+    func isBusy(_ profile: Profile) -> Bool {
+        profiles.contains { $0.sshHost == profile.sshHost && runs[$0.id]?.state == .running }
+    }
+
+    func hasNewSecrets(_ profile: Profile) -> Bool { !(newSecrets[profile.id] ?? [:]).isEmpty }
+
+    private func load() {
+        let loaded = store.load()
+        profiles = loaded.profiles
+        if !loaded.problems.isEmpty { problem = loaded.problems.joined(separator: "\n") }
+    }
+
+    // MARK: Profiles
+
+    func edit(_ profile: Profile?) {
+        var new = Profile()
+        // Most sites are on the same server as the one that is selected
+        if let selected { new.sshHost = selected.sshHost; new.ipv4 = selected.ipv4; new.ipv6 = selected.ipv6 }
+        sheet = .editor(profile ?? new, isNew: profile == nil)
+    }
+
+    func duplicate(_ profile: Profile) { sheet = .editor(profile.duplicated(), isNew: true) }
+
+    /// Returns a message if the profile can't be saved
+    func save(_ edited: Profile) -> String? {
+        if profiles.contains(where: { $0.id != edited.id && $0.domain == edited.domain }) { return "There is a profile for \(edited.domain) already." }
+        if edited.hostPort != 0, let other = profiles.first(where: { $0.id != edited.id && $0.sshHost == edited.sshHost && $0.hostPort == edited.hostPort }) {
+            return "\(other.domain) uses the port \(edited.hostPort) already."
+        }
+        var profile = edited, secrets = newSecrets[edited.id] ?? [:]
+        for (index, variable) in profile.variables.enumerated() where variable.secret {
+            if !variable.value.isEmpty { secrets[variable.name] = variable.value }
+            profile.variables[index].value = ""
+        }
+        do { try store.save(profile) } catch { return error.localizedDescription }
+        newSecrets[profile.id] = secrets
+        load()
+        selection = profile.id
+        refresh([profile])
+        return nil
+    }
+
+    func forget(_ profile: Profile) {
+        do { try store.delete(profile) } catch { problem = error.localizedDescription }
+        newSecrets[profile.id] = nil
+        load()
+        if selection == profile.id { selection = profiles.first?.id }
+    }
+
+    // MARK: State
+
+    func refresh(_ some: [Profile]? = nil) {
+        for (_, group) in Dictionary(grouping: some ?? profiles, by: \.sshHost) {
+            let ids = Set(group.map(\.id))
+            checking.formUnion(ids)
+            let deployer = Deployer(settings: settings)
+            Task {
+                let found = await deployer.status(group)
+                statuses.merge(found) { $1 }
+                checking.subtract(ids)
+            }
+        }
+    }
+
+    func showLogs(_ profile: Profile) {
+        let deployer = Deployer(settings: settings)
+        Task {
+            do { sheet = .logs(profile, try await deployer.logs(profile)) } catch { problem = error.localizedDescription }
+        }
+    }
+
+    // MARK: Actions
+
+    func preparePlan(_ profile: Profile) {
+        let taken = Set(profiles.filter { $0.sshHost == profile.sshHost && $0.id != profile.id }.map(\.hostPort))
+        start(profile, "Preparing the plan") { deployer in
+            let plan = try await deployer.plan(profile, taken: taken)
+            await MainActor.run { self.sheet = .plan(plan) }
+            return "The plan is ready"
+        }
+    }
+
+    func deploy(_ plan: Plan, password: String) {
+        let profile = plan.profile, secrets = newSecrets[plan.profile.id] ?? [:]
+        // Port and proxy are fixed from now on
+        do { try store.save(profile) } catch { problem = error.localizedDescription; return }
+        load()
+        start(profile, "Deployment", canRollBack: true) { deployer in
+            try await deployer.deploy(plan, password: password, secrets: secrets)
+            await MainActor.run { self.newSecrets[profile.id] = nil }
+            return "https://\(profile.domain) is deployed"
+        }
+    }
+
+    func update(_ profile: Profile) {
+        start(profile, "Update", canRollBack: !profile.isExternal) { deployer in
+            try await deployer.update(profile) ? "The update is running" : "The newest version was running already"
+        }
+    }
+
+    func rollBack(_ profile: Profile) {
+        start(profile, "Back to the previous image") { deployer in
+            try await deployer.rollBack(profile)
+            return "The previous image is running"
+        }
+    }
+
+    func remove(_ profile: Profile, password: String, deleteDNS: Bool) {
+        start(profile, "Removal") { deployer in
+            let kept = try await deployer.remove(profile, password: password, deleteDNS: deleteDNS)
+            await MainActor.run {
+                self.forget(profile)
+                self.problem = "\(profile.domain) is removed. The data are still on the server: \(kept)"
+            }
+            return "Removed"
+        }
+    }
+
+    func stop(_ profile: Profile) { tasks[profile.id]?.cancel() }
+
+    private func start(_ profile: Profile, _ title: String, canRollBack: Bool = false, _ work: @escaping @Sendable (Deployer) async throws -> String) {
+        guard !isBusy(profile) else { return }
+        let id = profile.id
+        runs[id] = Run(title: title)
+        let deployer = Deployer(settings: settings) { event in
+            // The main queue keeps the order
+            DispatchQueue.main.async { MainActor.assumeIsolated { Model.shared.add(event, to: id) } }
+        }
+        tasks[id] = Task {
+            var failure: String?, message = ""
+            do { message = try await work(deployer) } catch { failure = error.localizedDescription }
+            // Let the last lines arrive
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            finish(profile, message: message, failure: failure, canRollBack: canRollBack)
+        }
+    }
+
+    private func add(_ event: Event, to id: UUID) {
+        switch event {
+        case .step(let name): runs[id]?.steps.append(name); runs[id]?.lines.append("== \(name)")
+        case .line(let line): runs[id]?.lines.append(line)
+        }
+    }
+
+    private func finish(_ profile: Profile, message: String, failure: String?, canRollBack: Bool) {
+        tasks[profile.id] = nil
+        guard var run = runs[profile.id] else { return }
+        run.state = failure == nil ? .done : .failed
+        run.message = failure ?? message
+        // Only if the new container was started
+        run.offersRollBack = failure != nil && canRollBack && run.steps.contains("Start the container") && !run.steps.contains { $0.hasPrefix("Set up") }
+        run.logFile = write(run, profile)
+        runs[profile.id] = run
+        if profiles.contains(where: { $0.id == profile.id }) { refresh([profile]) }
+    }
+
+    /// Keeps the output of each run on this Mac
+    private func write(_ run: Run, _ profile: Profile) -> URL? {
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let directory = library.appendingPathComponent("Logs/Container Deploy/\(profile.domain)")
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd-HHmmss"
+        let file = directory.appendingPathComponent(format.string(from: Date()) + ".log")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try ([run.title] + run.lines + [run.message]).joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+            return file
+        } catch { return nil }
+    }
+}

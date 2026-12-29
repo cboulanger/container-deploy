@@ -1,0 +1,40 @@
+# Container Deploy
+
+A small Mac app that deploys and updates Podman containers on your servers, with DNS records at IONOS and HTTPS through nginx and certbot or Caddy.
+
+## Requirements
+
+- macOS 14 or later, with Apple's Command Line Tools (`xcode-select --install`)
+- Servers with Linux and systemd that you reach with `ssh NAME` without a password. On Debian and Ubuntu, the app installs Podman, nginx, certbot or Caddy if they are missing
+- For DNS records: the API key of IONOS in the keychain, saved with `python3 Resources/ionos-dns.py login`
+
+## Build
+
+```bash
+./build.sh
+```
+
+This builds `Container Deploy.app` and puts it beside this directory, or into the directory that you give as argument, such as `./build.sh /Applications`. The app is signed for this Mac only. Intermediate files are in `~/Library/Caches/container-deploy-build`, which you can delete at any time.
+
+The app contains `Resources/ionos-dns.py`, a script that shows and changes DNS records at IONOS and also works on its own.
+
+## Where things are
+
+| Place | Content |
+| --- | --- |
+| `~/Library/Application Support/Container Deploy/Profiles` | The profiles, without secrets |
+| `~/Library/Logs/Container Deploy` | The output of each run |
+| Server: `~/container-deploy/DOMAIN` | Environment variables, secrets, backups |
+| Server: `~/.config/systemd/user/container-deploy-DOMAIN.service` | The service that runs the container |
+| Server: `/etc/nginx/sites-available/zz-DOMAIN.conf` or `/etc/caddy/sites/DOMAIN.caddy` | The site |
+
+Useful commands on the server: `systemctl --user status container-deploy-DOMAIN`, `podman logs container-deploy-DOMAIN`.
+
+## Source
+
+| Directory | Content |
+| --- | --- |
+| `Sources/DeployCore` | Everything except the window. Also compiles on Linux |
+| `Sources/ContainerDeploy` | The window, in SwiftUI |
+| `Sources/container-deploy-cli` | The same functions in the Terminal, for development |
+| `Tests` | Unit tests, `swift test` (needs Xcode) |
