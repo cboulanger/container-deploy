@@ -82,22 +82,30 @@ struct PlanView: View {
     @Environment(\.dismiss) private var dismiss
     let plan: Plan
     @State private var password = SudoPassword()
+    @State private var secrets: [String: String] = [:]
 
     var body: some View {
+        let missing = model.missingSecrets(plan)
         VStack(alignment: .leading) {
             Text("Plan for \(plan.profile.domain)").font(.headline)
             Text("Nothing has been changed yet.").foregroundStyle(.secondary)
             OutputText(text: plan.text, fromStart: true)
+            if !missing.isEmpty {
+                Text("The server doesn't have these secrets yet. They are stored only there:").foregroundStyle(.secondary)
+                ForEach(missing, id: \.self) { name in
+                    SecureField(name, text: Binding(get: { secrets[name] ?? "" }, set: { secrets[name] = $0 }), prompt: Text(name)).frame(maxWidth: 420)
+                }
+            }
             if plan.needsPassword { PasswordField(host: plan.profile.sshHost, password: $password) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Deploy") {
                     dismiss()
-                    model.deploy(plan, password: password)
+                    model.deploy(plan, password: password, entered: secrets)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(plan.needsPassword && password.isMissing)
+                .disabled((plan.needsPassword && password.isMissing) || missing.contains { (secrets[$0] ?? "").isEmpty })
             }
         }
         .padding()

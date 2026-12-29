@@ -230,8 +230,15 @@ final class Model: ObservableObject {
         }
     }
 
-    func deploy(_ plan: Plan, password: SudoPassword) {
-        let profile = plan.profile, secrets = newSecrets[plan.profile.id] ?? [:]
+    /// Secrets that are neither on the server nor entered in the profile
+    func missingSecrets(_ plan: Plan) -> [String] { plan.missingSecrets.filter { newSecrets[plan.profile.id]?[$0] == nil } }
+
+    /// `entered`: values of secrets that were missing
+    func deploy(_ plan: Plan, password: SudoPassword, entered: [String: String]) {
+        let profile = plan.profile
+        let secrets = (newSecrets[profile.id] ?? [:]).merging(entered) { $1 }
+        // If the deployment fails, they need not be entered again
+        newSecrets[profile.id] = secrets
         // Port and proxy are fixed from now on
         do { try store.save(profile) } catch { problem = error.localizedDescription; return }
         load()

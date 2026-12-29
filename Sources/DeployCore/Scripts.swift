@@ -44,6 +44,8 @@ enum Scripts {
             fact installed 1
             fact port "$(sed -n 's/.*"127\.0\.0\.1:\([0-9]*\):.*/\1/p' "$unit" | head -n 1)"
         fi
+        # Only the names, never the values
+        fact secrets "$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$HOME/container-deploy/$domain/secrets.env" 2>/dev/null | tr '\n' ' ')"
         fact listening "$(ss -ltnH 2>/dev/null | awk '{ n = split($4, a, ":"); print a[n] }' | sort -nu | tr '\n' ' ')"
         conflicts=0
         for file in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do

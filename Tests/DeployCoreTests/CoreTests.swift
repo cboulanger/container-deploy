@@ -276,6 +276,13 @@ final class DeployerTests: XCTestCase {
         XCTAssertTrue(DeployError.isWrongPassword(refused)); XCTAssertTrue(Scripts.updateCommand("x", password: "y").contains("does not accept this password"))
     }
 
+    func testMissingSecrets() async throws {
+        var p = sample(); p.hostPort = 0; p.manageDNS = false
+        p.variables = [Variable(name: "OLD", secret: true), Variable(name: "NEW", secret: true), Variable(name: "OPEN", value: "x")]
+        let first = try await plan(p), later = try await plan(p, facts: Self.facts + "fact secrets=OLD OTHER \n")
+        XCTAssertEqual(first.missingSecrets, ["OLD", "NEW"]); XCTAssertEqual(later.missingSecrets, ["NEW"])
+    }
+
     func testSiteThatIsOnlyShown() async throws {
         var p = sample(); p.image = ""; p.onlyShown = true; p.containerName = "omp_app"
         XCTAssertTrue(p.isExternal); XCTAssertEqual(Check.problems(of: p), [])

@@ -25,6 +25,12 @@ public struct Plan: Sendable {
     public let packages: [String]
     public let needsPassword: Bool
     public let text: String
+
+    /// Secrets of the profile that the server does not have
+    public var missingSecrets: [String] {
+        let present = Set(facts["secrets"].split(separator: " ").map(String.init))
+        return profile.variables.filter { $0.secret && !present.contains($0.name) }.map(\.name)
+    }
 }
 
 public struct SiteStatus: Equatable, Sendable {

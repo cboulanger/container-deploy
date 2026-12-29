@@ -130,7 +130,7 @@ struct EditorView: View {
             ForEach($profile.variables) { $variable in
                 HStack {
                     TextField("", text: $variable.name, prompt: Text("NAME")).labelsHidden().frame(width: 170)
-                    if variable.secret { SecureField("", text: $variable.value, prompt: Text("unchanged")).labelsHidden()
+                    if variable.secret { SecureField("", text: $variable.value, prompt: Text(isNew ? "value" : "new value, or empty to keep it")).labelsHidden()
                     } else { TextField("", text: $variable.value, prompt: Text("value")).labelsHidden() }
                     Toggle("Secret", isOn: $variable.secret).toggleStyle(.checkbox)
                     Button { profile.variables.removeAll { $0.id == variable.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
