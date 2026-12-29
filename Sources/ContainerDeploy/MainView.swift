@@ -158,7 +158,9 @@ struct SiteView: View {
 
     private var actions: some View {
         HStack {
-            if isDeployed || profile.isExternal {
+            if profile.onlyShown {
+                // Nothing to deploy or update here
+            } else if isDeployed || profile.isExternal {
                 Button("Update") { model.askAndUpdate(profile) }.buttonStyle(.borderedProminent).help("Download and start the newest image of the tag")
                 if !profile.isExternal { Button("Apply Changes…") { model.preparePlan(profile) }.help("Bring the server up to date with the profile") }
             } else {
@@ -197,7 +199,8 @@ struct SiteView: View {
                 if !addresses.isEmpty && addresses != [profile.ipv4] { Text("instead of \(profile.ipv4)").foregroundStyle(.orange) }
             }
             row("Updated by") {
-                if profile.isExternal {
+                if profile.onlyShown { Text("hand, not by this app")
+                } else if profile.isExternal {
                     Text(profile.updateCommand).textSelection(.enabled)
                     Text("on the server").foregroundStyle(.secondary)
                 } else { Text("this app") }

@@ -242,7 +242,7 @@ public struct Deployer: Sendable {
 
     private func health(_ p: Profile, _ server: Server) async throws {
         try step("Wait for the application")
-        try await server.run(Scripts.health(domain: p.domain, port: p.hostPort, path: p.healthPath, timeout: p.healthTimeout, container: p.isExternal ? "" : p.unitName))
+        try await server.run(Scripts.health(domain: p.domain, port: p.hostPort, path: p.healthPath, timeout: p.healthTimeout, container: p.shownContainer))
     }
 
     // MARK: Update
@@ -251,6 +251,7 @@ public struct Deployer: Sendable {
     @discardableResult
     public func update(_ p: Profile, password: String = "") async throws -> Bool {
         try Check.validate(p)
+        if p.onlyShown { throw DeployError("The app only shows this site. It is updated by hand.") }
         let server = server(p)
         if p.isExternal {
             try step("Run the update command on the server \(p.sshHost)")
@@ -307,7 +308,7 @@ public struct Deployer: Sendable {
     public func logs(_ p: Profile, lines: Int = 300) async throws -> String {
         try Check.validate(p)
         if p.isExternal && !p.logCommand.isEmpty { return try await server(p).run(Scripts.ownCommand(p.logCommand), quiet: true).output }
-        return try await server(p).run(Scripts.logs(container: p.isExternal ? "" : p.unitName, port: p.hostPort, lines: lines), quiet: true).output
+        return try await server(p).run(Scripts.logs(container: p.shownContainer, port: p.hostPort, lines: lines), quiet: true).output
     }
 
     /// The state of all sites on one server, with one connection
@@ -316,7 +317,7 @@ public struct Deployer: Sendable {
         guard let first = valid.first else { return [:] }
         var found: [UUID: SiteStatus] = [:]
         do {
-            let output = try await server(first).run(Scripts.status(valid.map { ($0.domain, $0.isExternal ? "" : $0.unitName, $0.hostPort, $0.healthPath) }), quiet: true).output
+            let output = try await server(first).run(Scripts.status(valid.map { ($0.domain, $0.shownContainer, $0.hostPort, $0.healthPath) }), quiet: true).output
             let facts = ServerFacts(output: output)
             for p in valid {
                 let parts = facts[p.domain].split(separator: "|", omittingEmptySubsequences: false).map(String.init)

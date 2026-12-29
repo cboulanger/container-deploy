@@ -14,6 +14,7 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 | --- | --- |
 | Managed by this app | Sets up container, web server, certificate and DNS record, updates and removes them |
 | Has its own update command | Runs the command and shows state and messages. For everything that is installed in another way, such as containers of root or services without a container |
+| Only shown, updated by hand | Shows state and messages, and has no button for updates. For sites whose update needs several steps by hand. If a site has several containers, enter the name of the one to show |
 
 - **Update commands that call sudo:** switch on "The command asks for the password for sudo". The app asks for it before each update. On the server, sudo reads it from a file in memory (`$XDG_RUNTIME_DIR`), which only you can read and which is deleted when the command has ended.
 - **Taking over a site:** if nginx has a site for the domain already, the profile must allow replacing it. The former file is kept in `/var/lib/container-deploy/nginx`, and is put back if the deployment fails. The app refuses this while something still listens on the former port, so that two programs never use the same data. Removing the site later does not bring the former file back.

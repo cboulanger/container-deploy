@@ -76,6 +76,7 @@ public enum Check {
         if p.isExternal {
             require(isSingleLine(p.updateCommand), "The update command must be a single line.")
             require(isSingleLine(p.logCommand), "The command for messages must be a single line.")
+            require(p.containerName.isEmpty || isVolumeName(p.containerName), "The name of the container is not valid.")
             require(p.hostPort != 0, "Enter the port on the server, so that the app finds the container.")
             return found
         }

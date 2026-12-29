@@ -233,6 +233,24 @@ final class DeployerTests: XCTestCase {
         XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("sudo-password") } })
     }
 
+    func testSiteThatIsOnlyShown() async throws {
+        var p = sample(); p.image = ""; p.onlyShown = true; p.containerName = "omp_app"
+        XCTAssertTrue(p.isExternal); XCTAssertEqual(Check.problems(of: p), [])
+        XCTAssertEqual(try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(p)).containerName, "omp_app")
+        XCTAssertFalse(p.duplicated().onlyShown); XCTAssertEqual(p.duplicated().containerName, "")
+        let runner = FakeRunner { _, _, _ in CommandResult(status: 0, output: "fact demo.example.org=running|302|0|localhost/omp:3|2026-12-19T08:36:00|\n", errors: "") }
+        let deployer = Deployer(settings: Settings(), runner: runner)
+        let refused = await message { try await deployer.update(p) }
+        XCTAssertTrue(refused.contains("by hand")); XCTAssertEqual(runner.calls.count, 0)
+        let undeployed = await message { _ = try await deployer.plan(p) }
+        XCTAssertFalse(undeployed.isEmpty); XCTAssertEqual(runner.calls.count, 0)
+        let state = await deployer.status([p])[p.id]
+        XCTAssertEqual(state?.container, "running"); XCTAssertEqual(state?.image, "localhost/omp:3"); XCTAssertEqual(state?.answers, true)
+        XCTAssertTrue(runner.calls.contains { $0.input.contains("omp_app") })
+        p.containerName = "-x; id"
+        XCTAssertFalse(Check.problems(of: p).isEmpty)
+    }
+
     func testImageUpdate() async {
         let d = { (c: Character) in "sha256:" + String(repeating: c, count: 64) }
         let runner = FakeRunner { _, arguments, input in

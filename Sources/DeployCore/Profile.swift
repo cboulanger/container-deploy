@@ -94,6 +94,10 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var replaceSite = false
     /// Restarts the container if it runs but does not answer any more
     public var restartIfHung = false
+    /// The site is managed by something else, and the app only shows its state and messages
+    public var onlyShown = false
+    /// Name of the container of a site that the app does not manage. Empty: the one that has the port
+    public var containerName = ""
 
     public init() {}
 
@@ -138,16 +142,20 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         logCommand = try read(.logCommand, logCommand)
         replaceSite = try read(.replaceSite, replaceSite)
         restartIfHung = try read(.restartIfHung, restartIfHung)
+        onlyShown = try read(.onlyShown, onlyShown)
+        containerName = try read(.containerName, containerName)
     }
 
-    /// The site has its own command for updates, so the app never touches its container, proxy or DNS record
-    public var isExternal: Bool { !updateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// The site has its own command for updates or none, so the app never touches its container, proxy or DNS record
+    public var isExternal: Bool { onlyShown || !updateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var signInPathList: [String] { signInPaths.split(separator: " ").map(String.init) }
 
     public var imageReference: String { "\(image):\(tag)" }
     /// Name of the container and of its service on the server
     public var unitName: String { "container-deploy-\(domain)" }
+    /// The container to look at. Empty: the one that has the port
+    var shownContainer: String { isExternal ? containerName : unitName }
     /// The unit starts this local tag, so that nothing but the app changes the version
     public var currentImage: String { "localhost/container-deploy/\(domain):current" }
     public var previousImage: String { "localhost/container-deploy/\(domain):previous" }
@@ -164,6 +172,8 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         copy.updateCommand = ""
         copy.updateNeedsPassword = false
         copy.logCommand = ""
+        copy.onlyShown = false
+        copy.containerName = ""
         copy.replaceSite = false
         return copy
     }
