@@ -89,6 +89,25 @@ struct SiteState {
     }
 }
 
+/// Shows that the registry has a newer image
+struct UpdateBadge: View {
+    let update: ImageUpdate?
+    var short = false
+
+    var body: some View {
+        if case .available(let built) = update {
+            let time = built.map { "built " + $0.formatted(date: .abbreviated, time: .shortened) }
+            Label(short ? "Update" : ["Update available", time].compactMap { $0 }.joined(separator: ", "), systemImage: "arrow.up.circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.blue, in: Capsule())
+                .fixedSize()
+                .help(["The registry has a newer image for this tag", time].compactMap { $0 }.joined(separator: ", "))
+        }
+    }
+}
+
 struct SiteRow: View {
     @EnvironmentObject private var model: Model
     let profile: Profile
@@ -101,6 +120,8 @@ struct SiteRow: View {
                 Text(profile.domain)
                 Text(state.text).font(.caption).foregroundStyle(.secondary)
             }
+            Spacer(minLength: 4)
+            UpdateBadge(update: model.updates[profile.id], short: true)
         }
         .padding(.vertical, 2)
     }
@@ -154,7 +175,10 @@ struct SiteView: View {
                 Text(shown.text)
                 if model.checking.contains(profile.id) { ProgressView().controlSize(.mini) }
             }
-            if !profile.isExternal || !(status?.image ?? "").isEmpty { row("Image") { Text(profile.isExternal ? status?.image ?? "" : profile.imageReference).textSelection(.enabled) } }
+            if !profile.isExternal || !(status?.image ?? "").isEmpty { row("Image") { Text(profile.isExternal ? status?.image ?? "" : profile.imageReference).textSelection(.enabled)
+                UpdateBadge(update: model.updates[profile.id])
+                if model.updates[profile.id] == .current { Text("newest version").foregroundStyle(.secondary) }
+            } }
             if let started = status?.started, !started.isEmpty { row("Started") { Text(started + " (server time)") } }
             row("Port") { Text(profile.hostPort == 0 ? "chosen at the first deployment" : "127.0.0.1:" + String(profile.hostPort)) }
             row("HTTPS") {

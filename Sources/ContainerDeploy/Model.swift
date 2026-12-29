@@ -50,6 +50,7 @@ final class Model: ObservableObject {
     @Published var selection: Set<UUID> = []
     @Published private(set) var statuses: [UUID: SiteStatus] = [:]
     @Published private(set) var checking: Set<UUID> = []
+    @Published private(set) var updates: [UUID: ImageUpdate] = [:]
     @Published private(set) var runs: [UUID: Run] = [:]
     @Published var sheet: Sheet?
     @Published var problem: String?
@@ -67,6 +68,7 @@ final class Model: ObservableObject {
         load()
         selectFirst()
         refresh()
+        checkImagesAgainAndAgain()
     }
 
     /// The profile that is shown, if exactly one is selected
@@ -182,6 +184,29 @@ final class Model: ObservableObject {
                 let found = await deployer.status(group)
                 statuses.merge(found) { $1 }
                 checking.subtract(ids)
+                await checkImages(group)
+            }
+        }
+    }
+
+    /// Asks only the registries, so it needs no connection to a server
+    private func checkImages(_ group: [Profile]) async {
+        let deployer = Deployer(settings: settings)
+        await withTaskGroup(of: (UUID, ImageUpdate).self) { tasks in
+            for profile in group {
+                guard let status = statuses[profile.id] else { continue }
+                tasks.addTask { (profile.id, await deployer.imageUpdate(profile, status)) }
+            }
+            for await (id, update) in tasks { updates[id] = update }
+        }
+    }
+
+    /// While the app is open, every hour
+    private func checkImagesAgainAndAgain() {
+        Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+                await checkImages(profiles)
             }
         }
     }

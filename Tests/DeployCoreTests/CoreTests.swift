@@ -232,6 +232,32 @@ final class DeployerTests: XCTestCase {
         XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("sudo-password") } })
     }
 
+    func testImageUpdate() async {
+        let d = { (c: Character) in "sha256:" + String(repeating: c, count: 64) }
+        let runner = FakeRunner { _, arguments, input in
+            let url = arguments.last!
+            func answer(_ body: String, _ headers: String = "", _ code: Int = 200) -> CommandResult { CommandResult(status: 0, output: body, errors: "HTTP/2 \(code) \r\n\(headers)\r\n") }
+            if url.hasPrefix("https://auth.example/token?service=reg&scope=repository:owner/name:pull") { return answer(#"{"token":"abc"}"#) }
+            guard input.contains("Bearer abc") else { return answer("", #"www-authenticate: Bearer realm="https://auth.example/token",service="reg",scope="repository:owner/name:pull""#, 401) }
+            if url.hasSuffix("/manifests/edge") { return answer("", "Docker-Content-Digest: \(d("a"))") }
+            if url.hasSuffix(d("a")) { return answer("{\"manifests\":[{\"digest\":\"\(d("b"))\",\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}}]}") }
+            if url.hasSuffix("/manifests/" + d("b")) { return answer("{\"config\":{\"digest\":\"\(d("c"))\"}}") }
+            if url.hasSuffix("/blobs/" + d("c")) { return answer(#"{"created":"2026-12-29T10:11:12.123456789Z"}"#) }
+            return answer("", "", 404)
+        }
+        let registry = Registry(runner: runner, options: [])
+        let whole = await registry.update("ghcr.io/owner/name:edge", digests: [d("a")]), part = await registry.update("ghcr.io/owner/name:edge", digests: [d("b")])
+        XCTAssertEqual(whole, .current); XCTAssertEqual(part, .current)
+        let newer = await registry.update("ghcr.io/owner/name:edge", digests: [d("e")])
+        XCTAssertEqual(newer, .available(built: ISO8601DateFormatter().date(from: "2026-12-29T10:11:12Z")))
+        for (reference, digests) in [("ghcr.io/owner/name:gone", [d("e")]), ("ghcr.io/owner/name:edge", []), ("localhost/x/y:current", [d("e")])] as [(String, Set<String>)] {
+            let result = await registry.update(reference, digests: digests)
+            XCTAssertEqual(result, .unknown, reference)
+        }
+        XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("abc") } })
+        XCTAssertEqual(Registry.parts("docker.io/nginx:1")?.name, "library/nginx"); XCTAssertNil(Registry.parts("ghcr.io/a/b?x:1"))
+    }
+
     func testNamesOfACertificate() {
         XCTAssertEqual(Deployer.names("  X509v3 Subject Alternative Name: \n    DNS:a.org, DNS:*.B.org\n  Other: x"), ["a.org", "*.b.org"])
     }

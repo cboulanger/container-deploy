@@ -34,6 +34,8 @@ public struct SiteStatus: Equatable, Sendable {
     public var hasPrevious = false
     public var image = ""
     public var started = ""
+    /// Digests of the image that runs
+    public var digests: Set<String> = []
     public var certificateUntil: Date?
     public var addresses: [String] = []
     public var error = ""
@@ -321,6 +323,7 @@ public struct Deployer: Sendable {
                 var status = SiteStatus()
                 if parts.count >= 3 { status.container = parts[0]; status.httpCode = Int(parts[1]) ?? 0; status.hasPrevious = parts[2] == "1" }
                 if parts.count >= 5 { status.image = parts[3]; status.started = String(parts[4].prefix(16)) }
+                if parts.count >= 6 { status.digests = Set(parts[5].split(separator: " ").compactMap { $0.split(separator: "@").last.map(String.init) }.filter(Registry.isDigest)) }
                 found[p.id] = status
             }
         } catch {
@@ -331,6 +334,11 @@ public struct Deployer: Sendable {
             for await (id, addresses, until) in group { found[id]?.addresses = addresses; found[id]?.certificateUntil = until }
         }
         return found
+    }
+
+    /// Asks the registry whether an update would bring another image than the one that runs
+    public func imageUpdate(_ p: Profile, _ status: SiteStatus) async -> ImageUpdate {
+        await Registry(runner: runner, options: settings.curlOptions).update(p.isExternal ? status.image : p.imageReference, digests: status.digests)
     }
 
     private func certificate(_ p: Profile) async -> Date? {

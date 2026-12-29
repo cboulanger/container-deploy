@@ -237,14 +237,16 @@ enum Scripts {
             domain=$1 container=$2 port=$3 path=$4
 
         """# + findByPort + #"""
-            state=; image=
+            state=; image=; digests=
             if [ -n "$container" ] && podman container exists "$container"; then
                 state=$(podman container inspect -f '{{.State.Status}}' "$container")
                 image=$(podman container inspect -f '{{.ImageName}}|{{.State.StartedAt}}' "$container")
+                # Of the image that runs, which can be older than the one that has the tag now
+                digests=$(podman image inspect -f '{{range .RepoDigests}}{{.}} {{end}}' "$(podman container inspect -f '{{.Image}}' "$container")" 2>/dev/null || true)
             fi
             code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Host: $domain" -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port$path" 2>/dev/null || true)
             if podman image exists "localhost/container-deploy/$domain:previous"; then previous=1; else previous=0; fi
-            printf 'fact %s=%s\n' "$domain" "$state|$code|$previous|$image"
+            printf 'fact %s=%s\n' "$domain" "$state|$code|$previous|${image:-|}|$digests"
         }
 
         """# + sites.map { "site \(Shell.quote($0.domain)) \(Shell.quote($0.container)) \($0.port) \(Shell.quote($0.path))\n" }.joined()

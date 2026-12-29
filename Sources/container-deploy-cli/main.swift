@@ -33,7 +33,7 @@ do {
     case "deploy": try await deployer.deploy(try await deployer.plan(profile), password: password, secrets: secrets)
     case "update": print("updated: \(try await deployer.update(profile, password: password))")
     case "rollback": try await deployer.rollBack(profile)
-    case "status": for (_, status) in await deployer.status([profile]) { print(status) }
+    case "status": for (_, status) in await deployer.status([profile]) { print(status, "\nupdate:", await deployer.imageUpdate(profile, status)) }
     case "logs": print(try await deployer.logs(profile, lines: 20))
     case "remove": print("kept: \(try await deployer.remove(profile, password: password, deleteDNS: false))")
     default: print(usage)
