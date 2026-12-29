@@ -25,6 +25,12 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 
 A badge shows that the registry has another image for the tag of a site, such as `latest` or `edge`, than the one that runs. The app compares the digests when it checks the sites (⌘R), and asks the registries again every hour. It downloads no image for this and uses no account, so there is no badge for private images, nor for images that were built on the server or that the app can't see, such as containers of root.
 
+## Removing a site
+
+"Remove…" takes a site off the server: container, service, image, environment variables, secrets, the site of the web server, the certificate, and if you want the DNS record and the profile. **The data stay,** that is the volumes and the directories of the profile, and the backups. The window names them before you confirm. An image that another site uses stays too. If a step fails, you can start the removal again.
+
+The trash button below the list deletes only the profile on your Mac.
+
 ## Passwords and keys
 
 - **Password for sudo:** the app asks for it when it needs it, and forgets it afterwards. If you tick "Save in the keychain", it is kept in the login keychain of macOS, one for each server. Whoever can use this app on your unlocked Mac can then change the server. A saved password that sudo refuses is deleted.

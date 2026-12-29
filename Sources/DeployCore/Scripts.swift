@@ -378,9 +378,12 @@ enum Scripts {
         nginxPlace(domain) + #"""
         own "$file"
         take_away
-        check >/dev/null 2>&1
+        check >/dev/null 2>&1 || { check || true; fail "nginx reports an error after the site was taken away. Nothing was reloaded."; }
         apply
-        if [ -e "/etc/letsencrypt/renewal/$domain.conf" ]; then certbot delete --non-interactive --cert-name "$domain"; fi
+        if [ -e "/etc/letsencrypt/renewal/$domain.conf" ]; then
+            if grep -RqF "/etc/letsencrypt/live/$domain/" /etc/nginx 2>/dev/null; then echo "The certificate stays, because another site of nginx uses it"
+            else certbot delete --non-interactive --cert-name "$domain"; fi
+        fi
         """#
     }
 
@@ -410,19 +413,35 @@ enum Scripts {
         own "$file"
         take_away
         apply
+        for place in /var/lib/caddy/.local/share/caddy/certificates/*/"$domain"; do [ ! -d "$place" ] || rm -r "$place"; done
         """#
     }
 
-    static func removeContainer(domain: String, unit: String) -> String {
-        Shell.assignments([("domain", domain), ("unit", unit)]) + #"""
+    /// Keeps the backups, and says so
+    static func removeContainer(domain: String, unit: String, image: String) -> String {
+        Shell.assignments([("domain", domain), ("unit", unit), ("image", image)]) + #"""
         systemctl --user disable --now "$unit-watch.timer" 2>/dev/null || true
         systemctl --user disable --now "$unit.service" 2>/dev/null || true
+        podman rm -f --ignore "$unit" >/dev/null 2>&1 || true
+        if podman container exists "$unit"; then fail "The container $unit could not be removed."; fi
         for file in "$HOME/.config/systemd/user/$unit.service" "$HOME/.config/systemd/user/$unit-watch.service" "$HOME/.config/systemd/user/$unit-watch.timer" "$HOME/container-deploy/$domain/variables.env" "$HOME/container-deploy/$domain/secrets.env"; do
             [ ! -e "$file" ] || unlink "$file"
         done
         systemctl --user daemon-reload
         systemctl --user reset-failed "$unit.service" 2>/dev/null || true
-        podman rmi "localhost/container-deploy/$domain:current" "localhost/container-deploy/$domain:previous" >/dev/null 2>&1 || true
+        for name in current previous; do podman rmi "localhost/container-deploy/$domain:$name" >/dev/null 2>&1 || true; done
+        # The downloaded image, if nothing else on the server has or uses it
+        id=$(podman image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
+        if [ -n "$id" ]; then
+            if [ "$(podman image inspect -f '{{len .RepoTags}}' "$id")" = 1 ] && [ -z "$(podman ps -aq --filter "ancestor=$id")" ] && podman rmi "$image" >/dev/null 2>&1; then echo "The image $image is removed"
+            else echo "The image $image stays, because something else uses it"; fi
+        fi
+        dir="$HOME/container-deploy/$domain"
+        if [ -d "$dir" ]; then
+            for file in "$dir"/*.new; do [ ! -e "$file" ] || unlink "$file"; done
+            rmdir "$dir/backups" "$dir" 2>/dev/null || true
+            [ ! -d "$dir/backups" ] || echo "fact backups=1"
+        fi
         """#
     }
 }

@@ -276,6 +276,36 @@ final class DeployerTests: XCTestCase {
         XCTAssertTrue(DeployError.isWrongPassword(refused)); XCTAssertTrue(Scripts.updateCommand("x", password: "y").contains("does not accept this password"))
     }
 
+    func testRemoval() async throws {
+        var p = sample(); p.volumes = [Volume(source: "/srv/data", target: "/data")]
+        let records = #"[{"name":"demo.example.org","type":"A","content":"203.0.113.10"},{"name":"demo.example.org","type":"TXT","content":"x"}]"#
+        func deployer(_ facts: String, key: Bool = true) -> (Deployer, FakeRunner) {
+            var settings = Settings(); settings.python = "/bin/sh"
+            let runner = FakeRunner { program, arguments, input in
+                if program == "/bin/sh" { return key ? CommandResult(status: 0, output: records, errors: "") : CommandResult(status: 1, output: "", errors: "No API key found.") }
+                return CommandResult(status: 0, output: facts + "fact path=/tmp/x\n" + (input.contains("podman rmi") ? "fact backups=1\n" : ""), errors: "")
+            }
+            return (Deployer(settings: settings, runner: runner), runner)
+        }
+        let installed = Self.facts + "fact installed=1\n"
+        let (first, runner) = deployer(installed)
+        let kept = try await first.remove(p, password: "pw", deleteDNS: true)
+        XCTAssertEqual(kept, ["/srv/data", "~/container-deploy/demo.example.org/backups"])
+        let deleted = runner.calls.filter { $0.arguments.contains("delete") }
+        XCTAssertEqual(deleted.map { Array($0.arguments.suffix(3)) }, [["demo.example.org", "A", "--yes"]])
+        // Nothing that is run on the server names the data
+        XCTAssertFalse(runner.calls.contains { $0.input.contains("/srv/data") })
+        XCTAssertTrue(runner.calls.last!.input.contains("podman rmi"))
+
+        let (unknown, untouched) = deployer(Self.facts)
+        let nothing = await message { _ = try await unknown.remove(p, password: "pw", deleteDNS: true) }
+        XCTAssertTrue(nothing.contains("nothing to remove")); XCTAssertEqual(untouched.calls.count, 1)
+
+        let (noKey, before) = deployer(installed, key: false)
+        let missing = await message { _ = try await noKey.remove(p, password: "pw", deleteDNS: true) }
+        XCTAssertTrue(missing.contains("API key")); XCTAssertFalse(before.calls.contains { $0.input.contains("podman rmi") || $0.arguments.contains { $0.contains("sudo") } })
+    }
+
     func testMissingSecrets() async throws {
         var p = sample(); p.hostPort = 0; p.manageDNS = false
         p.variables = [Variable(name: "OLD", secret: true), Variable(name: "NEW", secret: true), Variable(name: "OPEN", value: "x")]

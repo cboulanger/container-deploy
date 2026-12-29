@@ -234,41 +234,75 @@ struct UpdateView: View {
     }
 }
 
+/// Deletes a profile. The server stays as it is
 struct DeleteView: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     let profile: Profile
-    @State private var fromServer = false
-    @State private var deleteDNS = false
-    @State private var password = SudoPassword()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Delete \(profile.domain)?").font(.headline)
-            if profile.isExternal || profile.hostPort == 0 {
-                Text("This deletes only the profile on this Mac. The server stays as it is.")
-            } else {
-                Picker("", selection: $fromServer) {
-                    Text("Only the profile on this Mac. The site keeps running").tag(false)
-                    Text("Also container, service, proxy site and certificate on the server").tag(true)
-                }
-                .pickerStyle(.radioGroup).labelsHidden()
-                if fromServer {
-                    if profile.manageDNS { Toggle("Delete the DNS record at IONOS too", isOn: $deleteDNS) }
-                    Text("Data and backups stay on the server.").foregroundStyle(.secondary)
-                    if profile.proxy != .none { PasswordField(host: profile.sshHost, password: $password) }
-                }
-            }
+            Text("Delete the profile \(profile.domain)?").font(.headline)
+            Text("This deletes only the profile on this Mac. The server stays as it is.")
+            if profile.isOnServer { Text("The site keeps running. To remove it from the server, use \"Remove…\" instead.").foregroundStyle(.orange) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Delete", role: .destructive) {
-                    dismiss()
-                    if fromServer { model.remove(profile, password: password, deleteDNS: deleteDNS) } else { model.forget(profile) }
-                }
+                Button("Delete Profile", role: .destructive) { dismiss(); model.forget(profile) }
             }
         }
         .padding()
-        .frame(width: 560)
+        .frame(width: 520)
     }
+}
+
+/// Removes a site from the server, except its data
+struct RemoveView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let profile: Profile
+    @State private var password = SudoPassword()
+    @State private var deleteDNS = false
+    @State private var hasKey = false
+    @State private var deleteProfile = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Remove \(profile.domain) from \(profile.sshHost)?").font(.headline)
+            Text("The site goes offline at once.")
+            GroupBox("This is removed") {
+                VStack(alignment: .leading, spacing: 4) {
+                    line("Container, its service and its image, unless another site uses the image")
+                    line("Environment variables and secrets on the server")
+                    if profile.proxy != .none { line("Site of the web server, and the certificate") }
+                    Toggle("DNS record at IONOS", isOn: $deleteDNS).disabled(!hasKey)
+                    if !hasKey { Text("For this, enter the API key in the settings (⌘,)").font(.caption).foregroundStyle(.secondary) }
+                    Toggle("Profile on this Mac", isOn: $deleteProfile)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+            }
+            GroupBox("This stays on the server") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(profile.volumes) { Text($0.source).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
+                    Text("Backups in ~/container-deploy/\(profile.domain)/backups, if there are any").textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+            }
+            if profile.proxy != .none { PasswordField(host: profile.sshHost, password: $password) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Remove", role: .destructive) {
+                    dismiss()
+                    model.remove(profile, password: password, deleteDNS: deleteDNS && hasKey, deleteProfile: deleteProfile)
+                }
+                .disabled(profile.proxy != .none && password.isMissing)
+            }
+        }
+        .padding()
+        .frame(width: 600)
+        .task { hasKey = await model.ionosKey.isSaved(); deleteDNS = hasKey }
+    }
+
+    private func line(_ text: String) -> some View { Label(text, systemImage: "checkmark") }
 }

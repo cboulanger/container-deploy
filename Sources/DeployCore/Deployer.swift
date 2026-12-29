@@ -285,28 +285,31 @@ public struct Deployer: Sendable {
 
     // MARK: Removal
 
-    /// Removes the site from the server, and keeps data and backups. Returns where they are
-    public func remove(_ p: Profile, password: String, deleteDNS: Bool) async throws -> String {
+    /// Removes everything of the site from the server except its data and backups. Returns where they are
+    public func remove(_ p: Profile, password: String, deleteDNS: Bool) async throws -> [String] {
         try Check.validate(p)
         if p.isExternal { throw DeployError("This site is not managed by the app.") }
         let server = server(p)
         try step("Look at the server")
         let facts = ServerFacts(output: try await server.run(Scripts.facts(domain: p.domain), quiet: true).output)
+        // The unit goes last, so that a removal that has failed halfway can be repeated
+        guard facts.has("installed") else { throw DeployError("This app has not deployed \(p.domain) on \(p.sshHost), so there is nothing to remove.") }
+        // Before anything is changed, because it fails if the key is missing
+        let records = deleteDNS ? try await dns.records(p.domain).filter { ($0.type == "A" && $0.content == p.ipv4) || ($0.type == "AAAA" && $0.content.lowercased() == p.ipv6.lowercased()) } : []
         let proxy = p.proxy == .automatic ? (facts.has("caddy_active") ? ProxyChoice.caddy : .nginx) : p.proxy
         if proxy != .none {
+            try step("Check the password")
             try await server.checkPassword(password, facts: facts)
-            try step("Remove the site from \(proxy == .caddy ? "Caddy" : "nginx")")
+            try step("Remove the site and the certificate from \(proxy == .caddy ? "Caddy" : "nginx")")
             try await server.root(proxy == .caddy ? Scripts.removeCaddy(domain: p.domain) : Scripts.removeNginx(domain: p.domain), facts: facts, password: password)
         }
-        try step("Remove the container")
-        try await server.run(Scripts.removeContainer(domain: p.domain, unit: p.unitName))
-        if deleteDNS && p.manageDNS {
+        if !records.isEmpty {
             try step("Delete the DNS record")
-            for record in try await dns.records(p.domain) where (record.type == "A" && record.content == p.ipv4) || (record.type == "AAAA" && record.content.lowercased() == p.ipv6.lowercased()) {
-                try await dns.delete(p.domain, record.type)
-            }
+            for record in records { try await dns.delete(p.domain, record.type) }
         }
-        return (["~/container-deploy/\(p.domain)/backups"] + p.volumes.map(\.source)).joined(separator: ", ")
+        try step("Remove the container, its service, settings and image")
+        let removed = ServerFacts(output: try await server.run(Scripts.removeContainer(domain: p.domain, unit: p.unitName, image: p.imageReference)).output)
+        return p.volumes.map(\.source) + (removed.has("backups") ? ["~/container-deploy/\(p.domain)/backups"] : [])
     }
 
     // MARK: Looking

@@ -149,6 +149,9 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     /// The site has its own command for updates or none, so the app never touches its container, proxy or DNS record
     public var isExternal: Bool { onlyShown || !updateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    /// The app has chosen a port, so it has deployed the site or tried to
+    public var isOnServer: Bool { !isExternal && hostPort != 0 }
+
     var signInPathList: [String] { signInPaths.split(separator: " ").map(String.init) }
 
     public var imageReference: String { "\(image):\(tag)" }

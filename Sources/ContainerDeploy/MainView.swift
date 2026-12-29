@@ -41,6 +41,7 @@ struct MainView: View {
                 case .logs(let profile, let text): TextSheet(title: "Messages of \(profile.domain)", text: text)
                 case .output(let id): TextSheet(title: model.runs[id]?.title ?? "", text: (model.runs[id]?.lines ?? []).joined(separator: "\n"), file: model.runs[id]?.logFile)
                 case .delete(let profile): DeleteView(profile: profile)
+                case .remove(let p): RemoveView(profile: p)
                 case .password(let profile): UpdateView(profile: profile)
                 case .importing(let items): ImportView(items: items)
                 case .exporting(let ids): ExportView(chosen: ids)
@@ -169,6 +170,7 @@ struct SiteView: View {
             Button("Open") { if let url = URL(string: "https://\(profile.domain)") { NSWorkspace.shared.open(url) } }
             Button("Logs") { model.showLogs(profile) }.disabled(!isDeployed && profile.logCommand.isEmpty)
             Button("Edit Profile") { model.edit(profile) }
+            if profile.isOnServer { Button("Remove…", role: .destructive) { model.sheet = .remove(profile) }.help("Remove everything from the server except the data") }
         }
         .disabled(model.isBusy(profile))
     }

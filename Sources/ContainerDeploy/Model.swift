@@ -23,6 +23,7 @@ enum Sheet: Identifiable {
     case logs(Profile, String)
     case output(UUID)
     case delete(Profile)
+    case remove(Profile)
     case password(Profile)
     case importing([ImportItem])
     case exporting(Set<UUID>)
@@ -34,6 +35,7 @@ enum Sheet: Identifiable {
         case .logs(let p, _): "logs" + p.id.uuidString
         case .output(let id): "output" + id.uuidString
         case .delete(let p): "delete" + p.id.uuidString
+        case .remove(let p): "remove" + p.id.uuidString
         case .password(let p): "password" + p.id.uuidString
         case .importing: "import"
         case .exporting: "export"
@@ -268,14 +270,25 @@ final class Model: ObservableObject {
         }
     }
 
-    func remove(_ profile: Profile, password: SudoPassword, deleteDNS: Bool) {
+    func remove(_ profile: Profile, password: SudoPassword, deleteDNS: Bool, deleteProfile: Bool) {
         start(profile, "Removal", password: profile.proxy == .none ? nil : password) { deployer, password in
             let kept = try await deployer.remove(profile, password: password, deleteDNS: deleteDNS)
+            let places = kept.isEmpty ? "It had no data." : "Its data are still on the server:\n" + kept.joined(separator: "\n")
             await MainActor.run {
-                self.forget(profile)
-                self.problem = "\(profile.domain) is removed. The data are still on the server: \(kept)"
+                if deleteProfile {
+                    self.forget(profile)
+                    self.problem = "\(profile.domain) is removed. \(places)"
+                } else {
+                    // The next deployment chooses a port again
+                    var kept = profile
+                    kept.hostPort = 0
+                    do { try self.store.save(kept) } catch { self.problem = error.localizedDescription }
+                    self.statuses[profile.id] = nil
+                    self.updates[profile.id] = nil
+                    self.load()
+                }
             }
-            return "Removed"
+            return "Removed. \(places)"
         }
     }
 

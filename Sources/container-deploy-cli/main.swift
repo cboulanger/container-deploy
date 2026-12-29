@@ -35,7 +35,7 @@ do {
     case "rollback": try await deployer.rollBack(profile)
     case "status": for (_, status) in await deployer.status([profile]) { print(status, "\nupdate:", await deployer.imageUpdate(profile, status)) }
     case "logs": print(try await deployer.logs(profile, lines: 20))
-    case "remove": print("kept: \(try await deployer.remove(profile, password: password, deleteDNS: false))")
+    case "remove": print("kept: \(try await deployer.remove(profile, password: password, deleteDNS: false).joined(separator: ", "))")
     default: print(usage)
     }
 } catch {
