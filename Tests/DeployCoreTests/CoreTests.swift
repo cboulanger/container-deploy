@@ -71,6 +71,40 @@ final class ProfileTests: XCTestCase {
     }
 }
 
+final class ExchangeTests: XCTestCase {
+    func testExportAndImport() throws {
+        var a = sample(), b = sample()
+        a.variables = [Variable(name: "TOKEN", value: "hidden-value", secret: true)]
+        b.id = UUID(); b.domain = "b.example.org"; b.hostPort = 8004
+        let data = try ProfileFile.data([a, b])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("hidden-value"))
+        XCTAssertEqual(try ProfileFile.profiles(data).map(\.domain), ["demo.example.org", "b.example.org"])
+        // A single profile, as the app stores it, with a secret that somebody wrote into it
+        let single = try ProfileFile.profiles(Data(#"{"domain":"a.org","variables":[{"name":"T","value":"x","secret":true}]}"#.utf8))
+        XCTAssertEqual(single[0].variables[0].value, "")
+        for text in ["", "[]", "{}", #"{"format":"other","profiles":[]}"#, #"{"format":"container-deploy-profiles","version":2,"profiles":[]}"#, #"{"format":"container-deploy-profiles","version":1,"profiles":[]}"#] {
+            XCTAssertThrowsError(try ProfileFile.profiles(Data(text.utf8)), text)
+        }
+    }
+
+    func testWhatAnImportDoes() {
+        let present = sample()
+        var same = present, fresh = present, twin = present, port = present, broken = present
+        same.tag = "2"; same.id = UUID()
+        fresh.domain = "new.example.org"; fresh.hostPort = 0
+        twin.domain = "new.example.org"; twin.hostPort = 0
+        port.domain = "port.example.org"; port.id = UUID()
+        broken.domain = "x"; broken.hostPort = 0; broken.id = UUID()
+        let items = ImportItem.items([same, fresh, twin, port, broken], present: [present])
+        XCTAssertEqual(items[0].replaces, present); XCTAssertEqual(items[0].profile.id, present.id); XCTAssertEqual(items[0].problems, []); XCTAssertFalse(items[0].isSame)
+        XCTAssertNil(items[1].replaces); XCTAssertNotEqual(items[1].profile.id, present.id); XCTAssertEqual(items[1].problems, [])
+        XCTAssertTrue(items[2].problems.joined().contains("more than once"))
+        XCTAssertTrue(items[3].problems.joined().contains("8003"))
+        XCTAssertEqual(items[4].problems.count, 1)
+        XCTAssertTrue(ImportItem.items([present], present: [present])[0].isSame)
+    }
+}
+
 final class FilesTests: XCTestCase {
     func testShell() throws {
         XCTAssertEqual(Shell.quote("it's $x"), "'it'\\''s $x'")

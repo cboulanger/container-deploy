@@ -86,6 +86,97 @@ struct PlanView: View {
     }
 }
 
+struct ExportView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State var chosen: Set<UUID>
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Export profiles").font(.headline)
+            List(model.profiles) { profile in
+                Toggle(isOn: Binding(get: { chosen.contains(profile.id) }, set: { if $0 { chosen.insert(profile.id) } else { chosen.remove(profile.id) } })) {
+                    Text(profile.domain)
+                    Text(profile.sshHost).font(.caption).foregroundStyle(.secondary)
+                }
+                .toggleStyle(.checkbox)
+            }
+            Text("The file has names of servers, paths and commands, but no values of secrets.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Select All") { chosen = Set(model.profiles.map(\.id)) }
+                Button("Select None") { chosen = [] }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Export…") {
+                    dismiss()
+                    model.export(chosen)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen.isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 520, height: 420)
+    }
+}
+
+/// Shows what is in a file before anything of it is stored
+struct ImportView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let items: [ImportItem]
+    /// Profiles that replace a present one are only imported if the user chooses them
+    @State private var chosen: Set<UUID>
+
+    init(items: [ImportItem]) {
+        self.items = items
+        _chosen = State(initialValue: Set(items.filter { $0.problems.isEmpty && $0.replaces == nil }.map(\.id)))
+    }
+
+    private var ready: [ImportItem] { items.filter { chosen.contains($0.id) && model.canImport($0) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Import profiles").font(.headline)
+            Text("The profiles are only stored on this Mac. Read the commands before you import a file from somebody else: the app runs them on your server when you start an update or a deployment.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            List(items) { item in
+                Toggle(isOn: Binding(get: { chosen.contains(item.id) && model.canImport(item) }, set: { if $0 { chosen.insert(item.id) } else { chosen.remove(item.id) } })) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(item.profile.domain).bold()
+                            Text(state(item)).foregroundStyle(item.replaces != nil && !item.isSame ? Color.orange : .secondary)
+                        }
+                        Text(item.profile.sshHost + (item.profile.isExternal ? "" : ", " + item.profile.imageReference)).font(.caption).foregroundStyle(.secondary)
+                        ForEach(item.commands, id: \.name) { command in
+                            Text("\(command.name): \(command.text)").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        }
+                        ForEach(item.problems, id: \.self) { Text($0).font(.caption).foregroundStyle(.red) }
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .disabled(!model.canImport(item))
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Import") {
+                    dismiss()
+                    model.importItems(ready)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(ready.isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 680, height: 500)
+    }
+
+    private func state(_ item: ImportItem) -> String {
+        if !item.problems.isEmpty { return "can't be imported" }
+        return item.replaces == nil ? "new" : item.isSame ? "the same as here" : "replaces the present profile"
+    }
+}
+
 /// Asks for the password before an update command that uses sudo
 struct UpdateView: View {
     @EnvironmentObject private var model: Model

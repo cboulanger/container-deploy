@@ -17,10 +17,17 @@ struct MainView: View {
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .safeAreaInset(edge: .bottom) { buttons }
         } detail: {
-            if let profile = model.selected { SiteView(profile: profile).id(profile.id) } else {
+            if let profile = model.selected { SiteView(profile: profile).id(profile.id) } else if model.selection.count > 1 {
+                ContentUnavailableView {
+                    Label("\(model.selection.count) profiles selected", systemImage: "shippingbox")
+                } actions: { Button("Export…") { model.askForExport() } }
+            } else {
                 ContentUnavailableView {
                     Label("No profile", systemImage: "shippingbox")
-                } description: { Text("A profile describes one site on one of your servers.") } actions: { Button("New Profile") { model.edit(nil) } }
+                } description: { Text("A profile describes one site on one of your servers.") } actions: {
+                    Button("New Profile") { model.edit(nil) }
+                    Button("Import Profiles…") { model.chooseImport() }
+                }
             }
         }
         .toolbar {
@@ -35,6 +42,8 @@ struct MainView: View {
                 case .output(let id): TextSheet(title: model.runs[id]?.title ?? "", text: (model.runs[id]?.lines ?? []).joined(separator: "\n"), file: model.runs[id]?.logFile)
                 case .delete(let profile): DeleteView(profile: profile)
                 case .password(let profile): UpdateView(profile: profile)
+                case .importing(let items): ImportView(items: items)
+                case .exporting(let ids): ExportView(chosen: ids)
                 }
             }
             .environmentObject(model)
@@ -51,6 +60,8 @@ struct MainView: View {
             Button { if let p = model.selected { model.sheet = .delete(p) } } label: { Image(systemName: "trash") }.help("Delete")
                 .disabled(model.selected.map(model.isBusy) ?? true)
             Spacer()
+            Button { model.chooseImport() } label: { Image(systemName: "square.and.arrow.down") }.help("Import profiles")
+            Button { model.askForExport() } label: { Image(systemName: "square.and.arrow.up") }.help("Export profiles").disabled(model.profiles.isEmpty)
         }
         .buttonStyle(.borderless)
         .padding(10)

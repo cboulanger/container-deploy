@@ -19,6 +19,10 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 - **Taking over a site:** if nginx has a site for the domain already, the profile must allow replacing it. The former file is kept in `/var/lib/container-deploy/nginx`, and is put back if the deployment fails. The app refuses this while something still listens on the former port, so that two programs never use the same data. Removing the site later does not bring the former file back.
 - **Containers that hang:** "Restart it if it does not answer any more" adds a timer of systemd that asks the health check every minute, and restarts the container after three failures.
 
+## Import and export
+
+Select one or more profiles in the list and choose File → Export Profiles…. The file is JSON and has servers, paths and commands, but no values of secrets, which stay on the server. The import shows each profile of a file before it stores anything. If there is a profile for the same domain, it is replaced only if you select it.
+
 ## Build
 
 ```bash

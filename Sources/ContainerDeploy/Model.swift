@@ -1,6 +1,8 @@
+import AppKit
 import DeployCore
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One action, with its steps and its whole output
 struct Run {
@@ -22,6 +24,8 @@ enum Sheet: Identifiable {
     case output(UUID)
     case delete(Profile)
     case password(Profile)
+    case importing([ImportItem])
+    case exporting(Set<UUID>)
 
     var id: String {
         switch self {
@@ -31,6 +35,8 @@ enum Sheet: Identifiable {
         case .output(let id): "output" + id.uuidString
         case .delete(let p): "delete" + p.id.uuidString
         case .password(let p): "password" + p.id.uuidString
+        case .importing: "import"
+        case .exporting: "export"
         }
     }
 }
@@ -40,7 +46,8 @@ final class Model: ObservableObject {
     static let shared = Model()
 
     @Published private(set) var profiles: [Profile] = []
-    @Published var selection: UUID?
+    /// The user can select several profiles, for example to export them
+    @Published var selection: Set<UUID> = []
     @Published private(set) var statuses: [UUID: SiteStatus] = [:]
     @Published private(set) var checking: Set<UUID> = []
     @Published private(set) var runs: [UUID: Run] = [:]
@@ -58,11 +65,14 @@ final class Model: ObservableObject {
         store = ProfileStore(directory: support.appendingPathComponent("Container Deploy/Profiles"))
         settings.dnsScript = Bundle.main.path(forResource: "ionos-dns", ofType: "py") ?? ""
         load()
-        selection = profiles.first?.id
+        selectFirst()
         refresh()
     }
 
-    var selected: Profile? { profiles.first { $0.id == selection } }
+    /// The profile that is shown, if exactly one is selected
+    var selected: Profile? { selection.count == 1 ? profiles.first { selection.contains($0.id) } : nil }
+
+    private func selectFirst() { selection = Set(profiles.prefix(1).map(\.id)) }
     var isRunning: Bool { runs.values.contains { $0.state == .running } }
     var servers: [(name: String, profiles: [Profile])] {
         Dictionary(grouping: profiles, by: \.sshHost).sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
@@ -106,7 +116,7 @@ final class Model: ObservableObject {
         do { try store.save(profile) } catch { return error.localizedDescription }
         newSecrets[profile.id] = secrets
         load()
-        selection = profile.id
+        selection = [profile.id]
         refresh([profile])
         return nil
     }
@@ -115,7 +125,50 @@ final class Model: ObservableObject {
         do { try store.delete(profile) } catch { problem = error.localizedDescription }
         newSecrets[profile.id] = nil
         load()
-        if selection == profile.id { selection = profiles.first?.id }
+        selection.remove(profile.id)
+        if selection.isEmpty { selectFirst() }
+    }
+
+    // MARK: Import and export
+
+    /// Shows which profiles to export. Without a choice in the list, all of them
+    func askForExport() { sheet = .exporting(selection.count > 1 ? selection : selection.isEmpty ? Set(profiles.map(\.id)) : selection) }
+
+    func export(_ ids: Set<UUID>) {
+        let chosen = profiles.filter { ids.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = (chosen.count == 1 ? chosen[0].domain : "Container Deploy profiles") + ".json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try ProfileFile.data(chosen).write(to: url, options: .atomic) } catch { problem = error.localizedDescription }
+    }
+
+    func chooseImport() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose files with profiles of Container Deploy"
+        guard panel.runModal() == .OK else { return }
+        var found: [Profile] = []
+        for url in panel.urls {
+            do { found += try ProfileFile.profiles(Data(contentsOf: url)) } catch { problem = "\(url.lastPathComponent): \(error.localizedDescription)"; return }
+        }
+        sheet = .importing(ImportItem.items(found, present: profiles))
+    }
+
+    /// The profile of a site on which something runs stays as it is until that has ended
+    func canImport(_ item: ImportItem) -> Bool { item.problems.isEmpty && !item.isSame && !(item.replaces.map { runs[$0.id]?.state == .running } ?? false) }
+
+    func importItems(_ items: [ImportItem]) {
+        let chosen = items.filter(canImport)
+        for item in chosen {
+            do { try store.save(item.profile) } catch { problem = error.localizedDescription; break }
+        }
+        load()
+        let ids = Set(chosen.map(\.profile.id)).intersection(profiles.map(\.id))
+        if !ids.isEmpty { selection = ids }
+        refresh(profiles.filter { ids.contains($0.id) })
     }
 
     // MARK: State

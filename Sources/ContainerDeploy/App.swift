@@ -16,6 +16,10 @@ struct ContainerDeployApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Profile") { model.edit(nil) }.keyboardShortcut("n")
+                Divider()
+                Button("Import Profiles…") { model.chooseImport() }.keyboardShortcut("i").disabled(model.sheet != nil)
+                Button("Export Profiles…") { model.askForExport() }.keyboardShortcut("e").disabled(model.sheet != nil || model.profiles.isEmpty)
+                Divider()
                 Button("Check All Sites") { model.refresh() }.keyboardShortcut("r")
             }
         }
