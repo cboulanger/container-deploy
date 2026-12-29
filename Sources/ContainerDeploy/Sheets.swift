@@ -86,6 +86,35 @@ struct PlanView: View {
     }
 }
 
+/// Asks for the password before an update command that uses sudo
+struct UpdateView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let profile: Profile
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Update \(profile.domain)").font(.headline)
+            Text(profile.updateCommand).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+            PasswordField(host: profile.sshHost, password: $password)
+            Text("sudo on the server reads the password from a file in memory, which is deleted when the command has ended.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Update") {
+                    dismiss()
+                    model.update(profile, password: password)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(password.isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 620)
+    }
+}
+
 struct DeleteView: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss

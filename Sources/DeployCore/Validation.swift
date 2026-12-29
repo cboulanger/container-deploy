@@ -75,6 +75,7 @@ public enum Check {
         require((5...1800).contains(p.healthTimeout), "The time for the health check must be between 5 and 1800 seconds.")
         if p.isExternal {
             require(isSingleLine(p.updateCommand), "The update command must be a single line.")
+            require(isSingleLine(p.logCommand), "The command for messages must be a single line.")
             require(p.hostPort != 0, "Enter the port on the server, so that the app finds the container.")
             return found
         }
@@ -101,6 +102,10 @@ public enum Check {
         require((1...86_400).contains(p.readTimeout), "The longest answer must be between 1 and 86400 seconds.")
         require((0...94_608_000).contains(p.hstsSeconds), "HSTS must be between 0 seconds and three years.")
         require(isSingleLine(p.contentSecurityPolicy) && !p.contentSecurityPolicy.contains { "\"\\${}`".contains($0) }, "The Content-Security-Policy must be a single line without the characters \" \\ $ { } `.")
+        require(isSingleLine(p.permissionsPolicy) && !p.permissionsPolicy.contains { "\"\\${}`".contains($0) }, "The Permissions-Policy must be a single line without the characters \" \\ $ { } `.")
+        require((0...10_000).contains(p.requestsPerSecond), "The requests per second must be between 0 and 10000.")
+        require(p.signInPathList.allSatisfy { $0.hasPrefix("/") && only($0, alphanumeric.union("._-/")) && $0 != "/" }, "The paths for signing in must begin with / and be separated by spaces.")
+        require(Set(p.signInPathList).count == p.signInPathList.count, "A path for signing in appears twice.")
         require(p.certificateEmail.isEmpty || (only(p.certificateEmail, alphanumeric.union("._%+-@")) && p.certificateEmail.contains("@") && !p.certificateEmail.hasPrefix("-")), "The email address for Let's Encrypt is not valid.")
         if isSingleLine(p.extraOptions) {
             do {

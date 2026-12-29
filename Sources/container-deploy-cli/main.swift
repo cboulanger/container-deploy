@@ -31,7 +31,7 @@ do {
         let plan = try await deployer.plan(profile)
         print(plan.text, "\npassword needed: \(plan.needsPassword)")
     case "deploy": try await deployer.deploy(try await deployer.plan(profile), password: password, secrets: secrets)
-    case "update": print("updated: \(try await deployer.update(profile))")
+    case "update": print("updated: \(try await deployer.update(profile, password: password))")
     case "rollback": try await deployer.rollBack(profile)
     case "status": for (_, status) in await deployer.status([profile]) { print(status) }
     case "logs": print(try await deployer.logs(profile, lines: 20))

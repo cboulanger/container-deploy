@@ -15,6 +15,7 @@ public struct ServerFacts: Equatable, Sendable {
     subscript(_ key: String) -> String { values[key] ?? "" }
     func has(_ key: String) -> Bool { self[key] == "1" }
     var ports: Set<Int> { Set(self["ports"].split(separator: " ").compactMap { Int($0) }) }
+    var listening: Set<Int> { Set(self["listening"].split(separator: " ").compactMap { Int($0) }) }
     var nginxVersion: [Int] { self["nginx"].split(separator: ".").compactMap { Int($0) } }
     func nginxAtLeast(_ version: [Int]) -> Bool { !nginxVersion.lexicographicallyPrecedes(version) }
 }
@@ -86,6 +87,41 @@ public enum Files {
         """
     }
 
+    /// Looks every minute whether the container still answers. Podman restarts containers that hang only from version 4.3 on
+    public static func watch(_ p: Profile) -> (service: String, timer: String) {
+        let url = "http://127.0.0.1:\(p.hostPort)\(p.healthPath)"
+        let script = """
+        started=$(systemctl --user show -p ActiveEnterTimestampMonotonic --value \(p.unitName).service); \
+        [ "$(systemctl --user is-active \(p.unitName).service)" = active ] || exit 0; \
+        [ $(($(cut -d. -f1 /proc/uptime) - started / 1000000)) -gt \(p.healthTimeout + 60) ] || exit 0; \
+        for i in 1 2 3; do curl -fs -m 10 -o /dev/null -H 'Host: \(p.domain)' -H 'X-Forwarded-Proto: https' '\(url)' && exit 0; sleep 10; done; \
+        echo 'The application does not answer and is restarted'; exec systemctl --user restart \(p.unitName).service
+        """
+        return ("""
+        \(marker)
+        [Unit]
+        Description=Restarts \(p.domain) if it does not answer
+
+        [Service]
+        Type=oneshot
+        TimeoutStartSec=300
+        ExecStart=/bin/sh -c \(systemdQuote(script))
+
+        """, """
+        \(marker)
+        [Unit]
+        Description=Checks \(p.domain) every minute
+
+        [Timer]
+        OnActiveSec=60
+        OnUnitInactiveSec=60
+
+        [Install]
+        WantedBy=timers.target
+
+        """)
+    }
+
     // MARK: Proxy
 
     static func headers(_ p: Profile) -> [(String, String)] {
@@ -93,6 +129,7 @@ public enum Files {
         if p.hstsSeconds > 0 { list.append(("Strict-Transport-Security", "max-age=\(p.hstsSeconds)")) }
         list += [("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "strict-origin-when-cross-origin"), ("X-Frame-Options", "SAMEORIGIN")]
         if !p.contentSecurityPolicy.isEmpty { list.append(("Content-Security-Policy", p.contentSecurityPolicy)) }
+        if !p.permissionsPolicy.isEmpty { list.append(("Permissions-Policy", p.permissionsPolicy)) }
         return list
     }
 
@@ -127,11 +164,37 @@ public enum Files {
         let kinds = facts.has("rsa") ? ["ECDSA", "RSA"] : ["ECDSA"]
         let ciphers = kinds.flatMap { k in ["AES128-GCM-SHA256", "AES256-GCM-SHA384", "CHACHA20-POLY1305"].map { "ECDHE-\(k)-\($0)" } }
         let hidden = (["X-Powered-By", "Strict-Transport-Security", "X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"]
-            + (p.contentSecurityPolicy.isEmpty ? [] : ["Content-Security-Policy"])).map { "    proxy_hide_header \($0);\n" }.joined()
+            + (p.contentSecurityPolicy.isEmpty ? [] : ["Content-Security-Policy"]) + (p.permissionsPolicy.isEmpty ? [] : ["Permissions-Policy"])).map { "    proxy_hide_header \($0);\n" }.joined()
         let session = "cd_" + p.domain.map { $0 == "." || $0 == "-" ? "_" : String($0) }.joined()
+        let paths = p.signInPathList
+        var zones = "", limits = ""
+        if !paths.isEmpty { zones += "limit_req_zone $binary_remote_addr zone=\(session)_signin:10m rate=10r/m;\n" }
+        if p.requestsPerSecond > 0 {
+            zones += "limit_req_zone $binary_remote_addr zone=\(session)_all:10m rate=\(p.requestsPerSecond)r/s;\nlimit_conn_zone $binary_remote_addr zone=\(session)_conn:10m;\n"
+            limits += "    limit_conn \(session)_conn 100;\n    limit_conn_status 429;\n"
+        }
+        if !zones.isEmpty { limits += "    limit_req_status 429;\n\n" }
+        let pass = """
+                proxy_pass http://127.0.0.1:\(p.hostPort);
+                proxy_http_version 1.1;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                # Overwritten, so that clients can't invent an address
+                proxy_set_header X-Forwarded-For $remote_addr;
+                proxy_set_header X-Forwarded-Host $host;
+                proxy_set_header X-Forwarded-Proto https;
+                proxy_set_header Forwarded "";
+                proxy_set_header Connection "";
+                proxy_read_timeout \(p.readTimeout)s;
+                proxy_send_timeout \(p.readTimeout)s;
+            }
+        """
+        // Pages load many files at once, so four seconds' worth of requests may come together
+        let all = p.requestsPerSecond > 0 ? "        limit_req zone=\(session)_all burst=\(p.requestsPerSecond * 4) nodelay;\n" : ""
+        let places = (paths.map { "    location = \($0) {\n        limit_req zone=\(session)_signin burst=10 nodelay;\n\(pass)\n" } + ["    location / {\n\(all)\(pass)"]).joined(separator: "\n")
         return """
         \(marker)
-        \(nginxRedirect(p, facts))
+        \(zones)\(nginxRedirect(p, facts))
         server {
             listen \(listen);\(facts.has("ipv6") ? "\n    listen [::]:\(listen);" : "")\(own ? "\n    http2 on;" : "")
             server_name \(p.domain);
@@ -152,19 +215,7 @@ public enum Files {
         \(hidden)
             client_max_body_size \(p.maxUploadMB)m;
 
-            location / {
-                proxy_pass http://127.0.0.1:\(p.hostPort);
-                proxy_http_version 1.1;
-                proxy_set_header Host $host;
-                proxy_set_header X-Real-IP $remote_addr;
-                # Overwritten, so that clients can't invent an address
-                proxy_set_header X-Forwarded-For $remote_addr;
-                proxy_set_header X-Forwarded-Host $host;
-                proxy_set_header X-Forwarded-Proto https;
-                proxy_set_header Forwarded "";
-                proxy_set_header Connection "";
-                proxy_read_timeout \(p.readTimeout)s;
-            }
+        \(limits)\(places)
         }
 
         """

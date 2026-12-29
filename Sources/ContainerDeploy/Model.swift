@@ -21,6 +21,7 @@ enum Sheet: Identifiable {
     case logs(Profile, String)
     case output(UUID)
     case delete(Profile)
+    case password(Profile)
 
     var id: String {
         switch self {
@@ -29,6 +30,7 @@ enum Sheet: Identifiable {
         case .logs(let p, _): "logs" + p.id.uuidString
         case .output(let id): "output" + id.uuidString
         case .delete(let p): "delete" + p.id.uuidString
+        case .password(let p): "password" + p.id.uuidString
         }
     }
 }
@@ -161,9 +163,14 @@ final class Model: ObservableObject {
         }
     }
 
-    func update(_ profile: Profile) {
+    /// Asks for the password first if the update needs it
+    func askAndUpdate(_ profile: Profile) {
+        if profile.isExternal && profile.updateNeedsPassword { sheet = .password(profile) } else { update(profile) }
+    }
+
+    func update(_ profile: Profile, password: String = "") {
         start(profile, "Update", canRollBack: !profile.isExternal) { deployer in
-            try await deployer.update(profile) ? "The update is running" : "The newest version was running already"
+            try await deployer.update(profile, password: password) ? "The update is running" : "The newest version was running already"
         }
     }
 

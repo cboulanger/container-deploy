@@ -81,6 +81,19 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var hstsSeconds = 63_072_000
     public var contentSecurityPolicy = ""
     public var certificateEmail = ""
+    /// For each address of a client. 0: no limit. Only nginx
+    public var requestsPerSecond = 0
+    /// Paths for signing in, separated by spaces, with 10 attempts per minute for each address. Only nginx
+    public var signInPaths = ""
+    public var permissionsPolicy = ""
+    /// The update command calls sudo, which asks for the password
+    public var updateNeedsPassword = false
+    /// Shows the messages of a site with its own update command, for example with journalctl
+    public var logCommand = ""
+    /// An nginx site for the same domain that this app did not write may be put aside
+    public var replaceSite = false
+    /// Restarts the container if it runs but does not answer any more
+    public var restartIfHung = false
 
     public init() {}
 
@@ -118,10 +131,19 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         hstsSeconds = try read(.hstsSeconds, hstsSeconds)
         contentSecurityPolicy = try read(.contentSecurityPolicy, contentSecurityPolicy)
         certificateEmail = try read(.certificateEmail, certificateEmail)
+        requestsPerSecond = try read(.requestsPerSecond, requestsPerSecond)
+        signInPaths = try read(.signInPaths, signInPaths)
+        permissionsPolicy = try read(.permissionsPolicy, permissionsPolicy)
+        updateNeedsPassword = try read(.updateNeedsPassword, updateNeedsPassword)
+        logCommand = try read(.logCommand, logCommand)
+        replaceSite = try read(.replaceSite, replaceSite)
+        restartIfHung = try read(.restartIfHung, restartIfHung)
     }
 
     /// The site has its own command for updates, so the app never touches its container, proxy or DNS record
     public var isExternal: Bool { !updateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var signInPathList: [String] { signInPaths.split(separator: " ").map(String.init) }
 
     public var imageReference: String { "\(image):\(tag)" }
     /// Name of the container and of its service on the server
@@ -140,6 +162,9 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         copy.volumes = volumes.map { Volume(source: $0.source.isEmpty ? "" : $0.source + "-copy", target: $0.target, readOnly: $0.readOnly) }
         // The command belongs to the original site
         copy.updateCommand = ""
+        copy.updateNeedsPassword = false
+        copy.logCommand = ""
+        copy.replaceSite = false
         return copy
     }
 }

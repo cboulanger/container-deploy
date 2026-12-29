@@ -76,7 +76,11 @@ public struct Deployer: Sendable {
         if p.proxy == .automatic { p.proxy = facts.has("caddy_active") && !facts.has("nginx_active") ? .caddy : .nginx }
         if p.proxy == .nginx {
             if facts.has("caddy_active") { throw DeployError("Caddy runs on this server and uses the ports 80 and 443. Choose Caddy in the profile.") }
-            if !facts["conflict"].isEmpty { throw DeployError("\(p.domain) is already configured in \(facts["conflict"]), which this app did not write.") }
+            if !facts["conflict"].isEmpty {
+                let file = facts["conflict"]
+                guard p.replaceSite else { throw DeployError("\(p.domain) is already configured in \(file), which this app did not write. If the app may replace it, allow this in the profile.") }
+                guard facts["conflicts"] == "1" && facts.has("conflict_alone") else { throw DeployError("\(p.domain) is configured in \(file) together with other sites, or in several files. Remove it there first.") }
+            }
         }
         if p.proxy == .caddy && facts.has("nginx_active") { throw DeployError("nginx runs on this server and uses the ports 80 and 443. Choose nginx in the profile.") }
         if p.proxy != .none && !facts.has("nginx_active") && !facts.has("caddy_active") && !facts.ports.isDisjoint(with: [80, 443]) {
@@ -84,10 +88,15 @@ public struct Deployer: Sendable {
         }
 
         let present = Int(facts["port"])
+        // The port of the site that is replaced, which belongs to this one from now on
+        let former = p.proxy == .nginx ? Int(facts["conflict_port"]) : nil
+        if let former, facts.listening.contains(former) {
+            throw DeployError("The former installation of \(p.domain) still runs on port \(former). Stop it first, so that two programs never use the same data.")
+        }
         if p.hostPort == 0 {
-            p.hostPort = present ?? (8001...8999).first { !facts.ports.contains($0) && !taken.contains($0) } ?? 0
+            p.hostPort = present ?? former ?? (8001...8999).first { !facts.ports.contains($0) && !taken.contains($0) } ?? 0
             if p.hostPort == 0 { throw DeployError("There is no free port between 8001 and 8999 on the server.") }
-        } else if p.hostPort != present && facts.ports.contains(p.hostPort) {
+        } else if p.hostPort != present && p.hostPort != former && facts.ports.contains(p.hostPort) {
             throw DeployError("The port \(p.hostPort) is already used on the server.")
         }
 
@@ -116,14 +125,18 @@ public struct Deployer: Sendable {
         if !packages.isEmpty { rootSteps.append("install \(packages.joined(separator: ", "))") }
         if !facts.has("linger") { rootSteps.append("let the services of \(facts["user"]) start without a login") }
         switch p.proxy {
-        case .nginx: rootSteps += ["write /etc/nginx/sites-available/zz-\(p.domain).conf, test it, reload nginx", "get a certificate with certbot, if there is none"]
+        case .nginx:
+            if !facts["conflict"].isEmpty { rootSteps.append("put the former site \(facts["conflict"]) aside, into /var/lib/container-deploy/nginx. Special settings in it are not taken over") }
+            rootSteps += ["write /etc/nginx/sites-available/zz-\(p.domain).conf, test it, reload nginx", "get a certificate with certbot, if there is none"]
         case .caddy: rootSteps += ["write /etc/caddy/sites/\(p.domain).caddy, test it, reload Caddy"]
         default: break
         }
         text.append("With administrator rights\n" + (rootSteps.isEmpty ? "  Nothing" : rootSteps.map { "  " + $0 }.joined(separator: "\n")))
         text.append("Container\n  image \(p.imageReference)\n  port 127.0.0.1:\(p.hostPort)\n  files in ~/container-deploy/\(p.domain)")
         text.append("Service \(p.unitName).service\n\n" + (try Files.unit(p, home: facts["home"], facts: facts)))
+        if p.restartIfHung { text.append("Service \(p.unitName)-watch.service, started every minute\n\n" + Files.watch(p).service) }
         if p.proxy == .nginx { text.append("nginx\n\n" + Files.nginx(p, facts)) }
+        if p.proxy == .caddy && (p.requestsPerSecond > 0 || !p.signInPathList.isEmpty) { text.append("Note\n  Caddy can't limit the number of requests, so these limits of the profile have no effect") }
         if p.proxy == .caddy { text.append("Caddy\n\n" + Files.caddy(p)) }
         return Plan(profile: p, facts: facts, packages: packages, needsPassword: needsRoot && facts["uid"] != "0" && !facts.has("sudo_free"), text: text.joined(separator: "\n\n"))
     }
@@ -166,7 +179,7 @@ public struct Deployer: Sendable {
         let written = try await server.run(Scripts.files(
             domain: p.domain, unitName: p.unitName, unit: Files.unit(p, home: facts["home"], facts: facts), variables: Files.environment(p.variables),
             secretNames: p.variables.filter(\.secret).map(\.name), secrets: given,
-            directories: p.volumes.map(\.source).filter { $0.hasPrefix("/") }))
+            directories: p.volumes.map(\.source).filter { $0.hasPrefix("/") }, watch: p.restartIfHung ? Files.watch(p) : nil))
         let changed = ServerFacts(output: written.output).has("changed")
 
         if pulled.has("same") && pulled.has("active") && !changed {
@@ -181,7 +194,7 @@ public struct Deployer: Sendable {
             try step("Set up nginx and the certificate")
             var rsa = facts; rsa.values["rsa"] = "1"
             try await server.root(Scripts.nginx(domain: p.domain, first: Files.nginxFirst(p, facts), ecdsa: Files.nginx(p, facts), rsa: Files.nginx(p, rsa),
-                                                email: p.certificateEmail, certbotOptions: settings.certbotOptions), facts: facts, password: password)
+                                                email: p.certificateEmail, certbotOptions: settings.certbotOptions, replaced: facts["conflict"]), facts: facts, password: password)
         case .caddy:
             try step("Set up Caddy")
             try await server.root(Scripts.caddy(domain: p.domain, site: Files.caddy(p)), facts: facts, password: password)
@@ -234,13 +247,13 @@ public struct Deployer: Sendable {
 
     /// Returns false if the newest version was running already
     @discardableResult
-    public func update(_ p: Profile) async throws -> Bool {
+    public func update(_ p: Profile, password: String = "") async throws -> Bool {
         try Check.validate(p)
         let server = server(p)
         if p.isExternal {
             try step("Run the update command")
-            // Without the preamble, as in a login of the user
-            try await server.run("umask 022\n" + p.updateCommand + "\n")
+            if p.updateNeedsPassword && (password.isEmpty || !Check.isSingleLine(password)) { throw DeployError("Enter your password for sudo on \(p.sshHost).") }
+            try await server.run(Scripts.updateCommand(p.updateCommand, password: p.updateNeedsPassword ? password : nil))
             try await health(p, server)
             return true
         }
@@ -291,6 +304,7 @@ public struct Deployer: Sendable {
 
     public func logs(_ p: Profile, lines: Int = 300) async throws -> String {
         try Check.validate(p)
+        if p.isExternal && !p.logCommand.isEmpty { return try await server(p).run("set +eu\n(\n\(p.logCommand)\n) 2>&1\n", quiet: true).output }
         return try await server(p).run(Scripts.logs(container: p.isExternal ? "" : p.unitName, port: p.hostPort, lines: lines), quiet: true).output
     }
 

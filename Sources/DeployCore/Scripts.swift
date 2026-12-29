@@ -44,18 +44,27 @@ enum Scripts {
             fact installed 1
             fact port "$(sed -n 's/.*"127\.0\.0\.1:\([0-9]*\):.*/\1/p' "$unit" | head -n 1)"
         fi
+        fact listening "$(ss -ltnH 2>/dev/null | awk '{ n = split($4, a, ":"); print a[n] }' | sort -nu | tr '\n' ' ')"
+        conflicts=0
         for file in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
             [ -r "$file" ] && [ -f "$file" ] || continue
             # One directive in each line, without comments
             text=$(sed 's/#.*//' "$file" | tr ';{}' '\n\n\n')
             if printf '%s\n' "$text" | awk -v d="$domain" '$1 == "server_name" { for (i = 2; i <= NF; i++) if ($i == d) f = 1 } END { exit !f }'; then
-                head -n 1 "$file" | grep -qF "$marker" || fact conflict "$file"
+                if ! head -n 1 "$file" | grep -qF "$marker"; then
+                    conflicts=$((conflicts + 1))
+                    fact conflict "$file"
+                    fact conflict_port "$(printf '%s\n' "$text" | sed -n 's/^ *proxy_pass  *http:..[a-z0-9.]*:\([0-9]*\).*/\1/p' | sort -u | head -n 1)"
+                    # It can be replaced if it is about this domain alone
+                    if printf '%s\n' "$text" | awk -v d="$domain" '$1 == "server_name" { for (i = 2; i <= NF; i++) if ($i != d) f = 1 } $1 == "listen" && /default_server/ { f = 1 } END { exit f }'; then fact conflict_alone 1; else fact conflict_alone 0; fi
+                fi
                 continue
             fi
             listens=$(printf '%s\n' "$text" | awk '$1 == "listen" && $2 ~ /(^|:)443$/')
             [ -z "$listens" ] || fact nginx_tls 1
             case "$listens" in *http2*) fact nginx_http2 1 ;; esac
         done
+        fact conflicts "$conflicts"
         exit 0
         """#
     }
@@ -92,10 +101,11 @@ enum Scripts {
     }
 
     /// Writes the files of a site into the home directory. Keeps secrets that are not given again
-    static func files(domain: String, unitName: String, unit: String, variables: String, secretNames: [String], secrets: String, directories: [String]) -> String {
+    static func files(domain: String, unitName: String, unit: String, variables: String, secretNames: [String], secrets: String, directories: [String], watch: (service: String, timer: String)? = nil) -> String {
         Shell.assignments([
             ("domain", domain), ("unit_name", unitName), ("unit", Shell.base64(unit)), ("variables", Shell.base64(variables)),
             ("names", secretNames.joined(separator: " ")), ("secrets", Shell.base64(secrets)),
+            ("watch", Shell.base64(watch?.service ?? "")), ("timer", Shell.base64(watch?.timer ?? "")),
         ]) + #"""
         dir="$HOME/container-deploy/$domain"
         units="$HOME/.config/systemd/user"
@@ -117,8 +127,45 @@ enum Scripts {
         systemctl --user daemon-reload
         systemctl --user enable -q "$unit_name.service"
         echo "fact changed=$changed"
+        if [ -n "$watch" ]; then
+            printf %s "$watch" | base64 -d >"$units/$unit_name-watch.service"
+            printf %s "$timer" | base64 -d >"$units/$unit_name-watch.timer"
+            systemctl --user daemon-reload
+            systemctl --user enable -q --now "$unit_name-watch.timer"
+        elif [ -e "$units/$unit_name-watch.timer" ]; then
+            systemctl --user disable -q --now "$unit_name-watch.timer"
+            unlink "$units/$unit_name-watch.timer"
+            unlink "$units/$unit_name-watch.service"
+            systemctl --user daemon-reload
+        fi
 
         """# + directories.map { "[ -e \(Shell.quote($0)) ] || mkdir -p \(Shell.quote($0)) || fail \(Shell.quote("The directory \($0) does not exist, and can't be created without administrator rights. Create it on the server."))\n" }.joined()
+    }
+
+    /// Runs the own update command of a site. If it calls sudo, sudo gets the password from a file in memory,
+    /// which only this user can read and which is gone when the command has ended
+    static func updateCommand(_ command: String, password: String?) -> String {
+        // Without the settings of the preamble, as in a login of the user
+        guard let password else { return "umask 022\nset +eu\n(\n\(command)\n) </dev/null\n" }
+        return Shell.assignments([("password", password)]) + #"""
+        [ -d "$XDG_RUNTIME_DIR" ] || fail "The server has no directory in memory for the user ($XDG_RUNTIME_DIR)."
+        real=$(command -v sudo) || fail "There is no sudo on the server."
+        dir=$(mktemp -d "$XDG_RUNTIME_DIR/container-deploy.XXXXXX")
+        clean() { for name in password ask sudo; do [ ! -e "$dir/$name" ] || unlink "$dir/$name"; done; rmdir "$dir"; }
+        trap clean EXIT
+        trap 'exit 1' HUP INT TERM
+        printf '%s\n' "$password" >"$dir/password"
+        password=
+        printf '#!/bin/sh\nexec cat "%s"\n' "$dir/password" >"$dir/ask"
+        printf '#!/bin/sh\nSUDO_ASKPASS="%s" exec "%s" -A "$@"\n' "$dir/ask" "$real" >"$dir/sudo"
+        chmod 700 "$dir/ask" "$dir/sudo"
+        "$dir/sudo" -k true 2>/dev/null || fail "sudo does not accept this password."
+        umask 022
+        set +eu
+        (
+        PATH="$dir:$PATH"
+
+        """# + command + "\n) </dev/null\n"
     }
 
     static func backup(domain: String, container: String, command: String) -> String {
@@ -246,12 +293,33 @@ enum Scripts {
         """# + siteFunctions
     }
 
-    static func nginx(domain: String, first: String, ecdsa: String, rsa: String, email: String, certbotOptions: [String]) -> String {
+    static func nginx(domain: String, first: String, ecdsa: String, rsa: String, email: String, certbotOptions: [String], replaced: String = "") -> String {
         let account = email.isEmpty ? ["--register-unsafely-without-email"] : ["-m", email]
         let arguments = (["certonly", "--non-interactive", "--agree-tos", "--webroot", "-w", "/var/www/container-deploy", "-d", domain, "--cert-name", domain,
                           "--key-type", "ecdsa", "--deploy-hook", "systemctl reload nginx"] + account + certbotOptions).map(Shell.quote).joined(separator: " ")
         return nginxPlace(domain)
-            + Shell.assignments([("first", Shell.base64(first)), ("ecdsa", Shell.base64(ecdsa)), ("rsa", Shell.base64(rsa))]) + #"""
+            + Shell.assignments([("first", Shell.base64(first)), ("ecdsa", Shell.base64(ecdsa)), ("rsa", Shell.base64(rsa)), ("replaced", replaced)]) + #"""
+        # The former site is put aside, and comes back if anything fails
+        if [ -n "$replaced" ] && { [ -e "$replaced" ] || [ -L "$replaced" ]; }; then
+            aside=/var/lib/container-deploy/nginx
+            mkdir -p "$aside"
+            aside="$aside/$(basename "$replaced")-$(date +%Y-%m-%d-%H%M%S)"
+            # The content too, because the original is often only a link
+            cp -L "$replaced" "$aside.conf"
+            mv "$replaced" "$aside.original"
+            back() {
+                status=$?
+                if [ $status != 0 ]; then
+                    take_away
+                    mv "$aside.original" "$replaced"
+                    if check >/dev/null 2>&1; then systemctl reload nginx || true; fi
+                    echo "The former site $replaced is back" >&2
+                fi
+                exit $status
+            }
+            trap back EXIT
+            echo "The former site $replaced is kept in $aside.conf"
+        fi
         cert="/etc/letsencrypt/live/$domain/fullchain.pem"
         mkdir -p /var/www/container-deploy
         chmod 755 /var/www /var/www/container-deploy
@@ -315,8 +383,9 @@ enum Scripts {
 
     static func removeContainer(domain: String, unit: String) -> String {
         Shell.assignments([("domain", domain), ("unit", unit)]) + #"""
+        systemctl --user disable --now "$unit-watch.timer" 2>/dev/null || true
         systemctl --user disable --now "$unit.service" 2>/dev/null || true
-        for file in "$HOME/.config/systemd/user/$unit.service" "$HOME/container-deploy/$domain/variables.env" "$HOME/container-deploy/$domain/secrets.env"; do
+        for file in "$HOME/.config/systemd/user/$unit.service" "$HOME/.config/systemd/user/$unit-watch.service" "$HOME/.config/systemd/user/$unit-watch.timer" "$HOME/container-deploy/$domain/variables.env" "$HOME/container-deploy/$domain/secrets.env"; do
             [ ! -e "$file" ] || unlink "$file"
         done
         systemctl --user daemon-reload

@@ -8,6 +8,17 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 - Servers with Linux and systemd that you reach with `ssh NAME` without a password. On Debian and Ubuntu, the app installs Podman, nginx, certbot or Caddy if they are missing
 - For DNS records: the API key of IONOS in the keychain, saved with `python3 Resources/ionos-dns.py login`
 
+## Kinds of sites
+
+| Kind | What the app does |
+| --- | --- |
+| Managed by this app | Sets up container, web server, certificate and DNS record, updates and removes them |
+| Has its own update command | Runs the command and shows state and messages. For everything that is installed in another way, such as containers of root or services without a container |
+
+- **Update commands that call sudo:** switch on "The command asks for the password for sudo". The app asks for it before each update. On the server, sudo reads it from a file in memory (`$XDG_RUNTIME_DIR`), which only you can read and which is deleted when the command has ended.
+- **Taking over a site:** if nginx has a site for the domain already, the profile must allow replacing it. The former file is kept in `/var/lib/container-deploy/nginx`, and is put back if the deployment fails. The app refuses this while something still listens on the former port, so that two programs never use the same data. Removing the site later does not bring the former file back.
+- **Containers that hang:** "Restart it if it does not answer any more" adds a timer of systemd that asks the health check every minute, and restarts the container after three failures.
+
 ## Build
 
 ```bash

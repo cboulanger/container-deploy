@@ -50,7 +50,7 @@ struct EditorView: View {
     private func save() {
         var edited = profile
         if !external { edited.updateCommand = "" }
-        for path in [\Profile.domain, \.ipv4, \.ipv6, \.sshHost, \.image, \.tag, \.healthPath, \.memory, \.cpus, \.certificateEmail, \.updateCommand] {
+        for path in [\Profile.domain, \.ipv4, \.ipv6, \.sshHost, \.image, \.tag, \.healthPath, \.memory, \.cpus, \.certificateEmail, \.updateCommand, \.logCommand, \.signInPaths, \.permissionsPolicy] {
             edited[keyPath: path] = edited[keyPath: path].trimmingCharacters(in: .whitespacesAndNewlines)
         }
         problems = Check.problems(of: edited)
@@ -80,6 +80,8 @@ struct EditorView: View {
     private var ownCommand: some View {
         Section {
             TextField("Update command", text: $profile.updateCommand, prompt: Text("~/app.example.org/manage.sh update"))
+            Toggle("The command asks for the password for sudo", isOn: $profile.updateNeedsPassword)
+            TextField("Command for messages", text: $profile.logCommand, prompt: Text("optional, such as journalctl -u NAME -n 300"))
             number("Port on the server", $profile.hostPort)
             health
         } footer: { Text("The app runs this command on the server and shows the state. It never touches the container, the web server or the DNS record.").foregroundStyle(.secondary) }
@@ -149,10 +151,16 @@ struct EditorView: View {
             if profile.proxy != .none {
                 number("Largest upload in MB", $profile.maxUploadMB)
                 number("Longest answer in seconds", $profile.readTimeout)
+                if profile.proxy != .caddy { Toggle("Replace an nginx site of this domain that the app did not write", isOn: $profile.replaceSite) }
                 TextField("Email for Let's Encrypt", text: $profile.certificateEmail, prompt: Text("optional"))
                 Toggle("Only TLS 1.3", isOn: $profile.tls13Only)
                 number("HSTS in seconds", $profile.hstsSeconds)
                 TextField("Content-Security-Policy", text: $profile.contentSecurityPolicy, prompt: Text("optional"))
+                TextField("Permissions-Policy", text: $profile.permissionsPolicy, prompt: Text("optional, such as camera=(), microphone=()"))
+                if profile.proxy != .caddy {
+                    number("Requests per second and visitor (0: no limit)", $profile.requestsPerSecond)
+                    TextField("Paths for signing in, 10 attempts a minute", text: $profile.signInPaths, prompt: Text("optional, such as /api/login"))
+                }
             }
         }
     }
@@ -161,6 +169,7 @@ struct EditorView: View {
         Section("Container") {
             TextField("Memory", text: $profile.memory, prompt: Text("no limit, or such as 1g"))
             TextField("Processors", text: $profile.cpus, prompt: Text("no limit, or such as 1.5"))
+            Toggle("Restart it if it does not answer any more", isOn: $profile.restartIfHung)
             number("Processes (0: default of Podman)", $profile.maxProcesses)
             Toggle("Strict: no capabilities, read-only file system", isOn: $profile.strictContainer)
             TextField("More options for Podman", text: $profile.extraOptions, prompt: Text("such as --add-host name:address"))

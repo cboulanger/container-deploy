@@ -34,6 +34,7 @@ struct MainView: View {
                 case .logs(let profile, let text): TextSheet(title: "Messages of \(profile.domain)", text: text)
                 case .output(let id): TextSheet(title: model.runs[id]?.title ?? "", text: (model.runs[id]?.lines ?? []).joined(separator: "\n"), file: model.runs[id]?.logFile)
                 case .delete(let profile): DeleteView(profile: profile)
+                case .password(let profile): UpdateView(profile: profile)
                 }
             }
             .environmentObject(model)
@@ -68,6 +69,9 @@ struct SiteState {
             return
         }
         if running { (color, text) = (.accentColor, "working") } else if !status.error.isEmpty { (color, text) = (.red, "no connection")
+        } else if profile.isExternal && status.container.isEmpty {
+            // Containers of root and services without a container can't be seen, only whether they answer
+            (color, text) = status.answers ? (.green, "running") : (.red, "does not answer")
         } else if status.container == "running" && status.answers { (color, text) = (.green, "running")
         } else if status.container == "running" { (color, text) = (.orange, "running, but does not answer")
         } else if status.container.isEmpty { (color, text) = (.secondary, "not deployed yet") } else { (color, text) = (.red, status.container) }
@@ -119,13 +123,13 @@ struct SiteView: View {
     private var actions: some View {
         HStack {
             if isDeployed || profile.isExternal {
-                Button("Update") { model.update(profile) }.buttonStyle(.borderedProminent).help("Download and start the newest image of the tag")
+                Button("Update") { model.askAndUpdate(profile) }.buttonStyle(.borderedProminent).help("Download and start the newest image of the tag")
                 if !profile.isExternal { Button("Apply Changes…") { model.preparePlan(profile) }.help("Bring the server up to date with the profile") }
             } else {
                 Button("Deploy…") { model.preparePlan(profile) }.buttonStyle(.borderedProminent)
             }
             Button("Open") { if let url = URL(string: "https://\(profile.domain)") { NSWorkspace.shared.open(url) } }
-            Button("Logs") { model.showLogs(profile) }.disabled(!isDeployed)
+            Button("Logs") { model.showLogs(profile) }.disabled(!isDeployed && profile.logCommand.isEmpty)
             Button("Edit Profile") { model.edit(profile) }
         }
         .disabled(model.isBusy(profile))
@@ -134,12 +138,12 @@ struct SiteView: View {
     private var state: some View {
         let shown = SiteState(profile, status, checking: model.checking.contains(profile.id), running: false)
         return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 8) {
-            row("Container") {
+            row("State") {
                 Circle().fill(shown.color).frame(width: 8, height: 8)
                 Text(shown.text)
                 if model.checking.contains(profile.id) { ProgressView().controlSize(.mini) }
             }
-            row("Image") { Text(profile.isExternal ? status?.image ?? "" : profile.imageReference).textSelection(.enabled) }
+            if !profile.isExternal || !(status?.image ?? "").isEmpty { row("Image") { Text(profile.isExternal ? status?.image ?? "" : profile.imageReference).textSelection(.enabled) } }
             if let started = status?.started, !started.isEmpty { row("Started") { Text(started + " (server time)") } }
             row("Port") { Text(profile.hostPort == 0 ? "chosen at the first deployment" : "127.0.0.1:" + String(profile.hostPort)) }
             row("HTTPS") {

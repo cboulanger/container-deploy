@@ -27,6 +27,7 @@ final class CheckTests: XCTestCase {
             ("volume", { $0.volumes = [Volume(source: "a:b", target: "/x")] }), ("volume up", { $0.volumes = [Volume(source: "/a/../etc", target: "/x")] }), ("root", { $0.volumes = [Volume(source: "/", target: "/x")] }),
             ("target", { $0.volumes = [Volume(source: "a", target: "x")] }), ("variable", { $0.variables = [Variable(name: "A=B")] }), ("value", { $0.variables = [Variable(name: "A", value: "x\nB=y")] }),
             ("path", { $0.healthPath = "/ x" }), ("memory", { $0.memory = "lots" }), ("csp", { $0.contentSecurityPolicy = "x\"; evil" }), ("mail", { $0.certificateEmail = "-m@x" }),
+            ("policy", { $0.permissionsPolicy = "x\"; evil" }), ("sign in", { $0.signInPaths = "/a {" }), ("sign in twice", { $0.signInPaths = "/a /a" }), ("requests", { $0.requestsPerSecond = -1 }),
             ("options", { $0.extraOptions = "--name x" }), ("quotation", { $0.extraOptions = "'x" }),
         ]
         for (name, change) in changes { var p = sample(); change(&p); XCTAssertEqual(Check.problems(of: p).count, 1, "\(name): \(Check.problems(of: p))") }
@@ -100,6 +101,18 @@ final class FilesTests: XCTestCase {
     }
 }
 
+extension FilesTests {
+    func testNginxLimits() {
+        var p = sample()
+        XCTAssertFalse(Files.nginx(p, ServerFacts()).contains("limit_"))
+        p.requestsPerSecond = 50; p.signInPaths = "/api/login  /api/token"; p.permissionsPolicy = "camera=()"
+        let text = Files.nginx(p, ServerFacts())
+        for part in ["zone=cd_demo_example_org_all:10m rate=50r/s;", "zone=cd_demo_example_org_all burst=200 nodelay;", "location = /api/login {", "location = /api/token {", "limit_conn cd_demo_example_org_conn 100;", "add_header Permissions-Policy \"camera=()\" always;", "proxy_hide_header Permissions-Policy;"] {
+            XCTAssertTrue(text.contains(part), "\(part) in \(text)")
+        }
+    }
+}
+
 /// Answers instead of real programs
 final class FakeRunner: CommandRunning, @unchecked Sendable {
     var calls: [(program: String, arguments: [String], input: String)] = []
@@ -157,6 +170,32 @@ final class DeployerTests: XCTestCase {
         try await deployer.deploy(try await deployer.plan(p), password: "sudo-password", secrets: ["TOKEN": "secret-value"])
         XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("sudo-password") || $0.contains("secret-value") } })
         XCTAssertTrue(runner.calls.contains { $0.arguments.last!.hasPrefix("sudo -k -S") && $0.input == "sudo-password\n" })
+    }
+
+    func testReplacesAFormerSiteOnlyIfAllowed() async throws {
+        var p = sample(); p.manageDNS = false; p.hostPort = 0
+        let former = Self.facts + "fact conflict=/etc/nginx/sites-enabled/x\nfact conflicts=1\nfact conflict_alone=1\nfact conflict_port=8001\n"
+        let refused = await message { _ = try await plan(p, facts: former) }
+        XCTAssertTrue(refused.contains("allow this in the profile"))
+        p.replaceSite = true
+        let made = try await plan(p, facts: former)
+        XCTAssertEqual(made.profile.hostPort, 8001); XCTAssertTrue(made.text.contains("aside"))
+        let running = await message { _ = try await plan(p, facts: former + "fact listening=22 8001\n") }
+        XCTAssertTrue(running.contains("Stop it first"))
+        let shared = await message { _ = try await plan(p, facts: former + "fact conflict_alone=0\n") }
+        XCTAssertTrue(shared.contains("together with other sites"))
+    }
+
+    func testUpdateCommandWithPassword() async throws {
+        var p = sample(); p.updateCommand = "sudo ./update.sh"; p.updateNeedsPassword = true
+        let runner = FakeRunner { _, _, _ in CommandResult(status: 0, output: "", errors: "") }
+        let deployer = Deployer(settings: Settings(), runner: runner)
+        let missing = await message { try await deployer.update(p) }
+        XCTAssertTrue(missing.contains("Enter your password"))
+        XCTAssertEqual(runner.calls.count, 0)
+        try await deployer.update(p, password: "sudo-password")
+        XCTAssertTrue(runner.calls[0].input.contains("sudo-password"))
+        XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("sudo-password") } })
     }
 
     func testNamesOfACertificate() {
