@@ -185,6 +185,8 @@ public enum Files {
                 proxy_set_header X-Forwarded-Proto https;
                 proxy_set_header Forwarded "";
                 proxy_set_header Connection "";
+                # Live events reach the browser at once
+                proxy_buffering off;
                 proxy_read_timeout \(p.readTimeout)s;
                 proxy_send_timeout \(p.readTimeout)s;
             }

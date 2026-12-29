@@ -97,7 +97,7 @@ final class FilesTests: XCTestCase {
         let new = Files.nginx(p, ServerFacts(["nginx": "1.29.3", "ipv6": "1", "pqc": "1", "rsa": "1"]))
         for text in ["http2 on;", "listen [::]:443 ssl;", "X25519MLKEM768", "ECDHE-RSA-AES128", "listen [::]:80;"] { XCTAssertTrue(new.contains(text), text) }
         XCTAssertTrue(old.contains("ssl_protocols TLSv1.2 TLSv1.3;")); XCTAssertFalse(old.contains("ECDHE-RSA"))
-        XCTAssertTrue(old.contains("X-Forwarded-For $remote_addr;"))
+        XCTAssertTrue(old.contains("X-Forwarded-For $remote_addr;")); XCTAssertTrue(old.contains("proxy_buffering off;"))
     }
 }
 
