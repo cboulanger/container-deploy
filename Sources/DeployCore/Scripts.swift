@@ -347,10 +347,22 @@ enum Scripts {
             put "$first"
             # certbot creates directories for its answers, which nginx has to read
             umask 022
+            # certbot writes the reason of a failure to the standard output, among much else
+            ask() {
+                if answer=$(certbot \#(arguments) "$@" 2>&1); then result=0; else result=1; fi
+                printf '%s\n' "$answer"
+                [ $result = 0 ] && return 0
+                reason=$(printf '%s\n' "$answer" | sed -n 's/^ *Detail: *//p' | head -n 1)
+                case "$reason" in *imeout*|*refused*) reason="$reason
+        Let's Encrypt can't reach port 80. A firewall of the server or its network may block it, or a program such as CrowdSec or fail2ban." ;; esac
+                [ -z "$reason" ] || reason="
+        $reason"
+                return 1
+            }
             echo "Trying to get a certificate"
-            certbot \#(arguments) --dry-run || fail "Let's Encrypt could not check the domain. The site has no HTTPS yet."
+            ask --dry-run || fail "Let's Encrypt could not check the domain. The site has no HTTPS yet.$reason"
             echo "Getting the certificate"
-            certbot \#(arguments) || fail "Let's Encrypt gave no certificate. The site has no HTTPS yet."
+            ask || fail "Let's Encrypt gave no certificate. The site has no HTTPS yet.$reason"
             umask 077
         fi
         if openssl x509 -in "$cert" -noout -text | grep -q rsaEncryption; then put "$rsa"; else put "$ecdsa"; fi
