@@ -233,6 +233,12 @@ final class DeployerTests: XCTestCase {
         XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("sudo-password") } })
     }
 
+    func testDirectoriesGetTheOwnerOfTheContainer() throws {
+        let script = Scripts.files(domain: "demo.example.org", unitName: "u", unit: "", variables: "", secretNames: [], secrets: "", image: "docker.io/a/b:1",
+                                   volumes: [Volume(source: "/srv/it's", target: "/data"), Volume(source: "named", target: "/keys")])
+        XCTAssertTrue(script.contains("prepare '/srv/it'\\''s' ")); XCTAssertFalse(script.contains("named")); XCTAssertTrue(script.contains("image="))
+    }
+
     func testSiteThatIsOnlyShown() async throws {
         var p = sample(); p.image = ""; p.onlyShown = true; p.containerName = "omp_app"
         XCTAssertTrue(p.isExternal); XCTAssertEqual(Check.problems(of: p), [])

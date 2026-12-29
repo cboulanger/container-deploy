@@ -181,7 +181,7 @@ public struct Deployer: Sendable {
         let written = try await server.run(Scripts.files(
             domain: p.domain, unitName: p.unitName, unit: Files.unit(p, home: facts["home"], facts: facts), variables: Files.environment(p.variables),
             secretNames: p.variables.filter(\.secret).map(\.name), secrets: given,
-            directories: p.volumes.map(\.source).filter { $0.hasPrefix("/") }, watch: p.restartIfHung ? Files.watch(p) : nil))
+            image: p.imageReference, volumes: p.volumes, watch: p.restartIfHung ? Files.watch(p) : nil))
         let changed = ServerFacts(output: written.output).has("changed")
 
         if pulled.has("same") && pulled.has("active") && !changed {

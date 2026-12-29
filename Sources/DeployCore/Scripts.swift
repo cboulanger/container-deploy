@@ -101,7 +101,7 @@ enum Scripts {
     }
 
     /// Writes the files of a site into the home directory. Keeps secrets that are not given again
-    static func files(domain: String, unitName: String, unit: String, variables: String, secretNames: [String], secrets: String, directories: [String], watch: (service: String, timer: String)? = nil) -> String {
+    static func files(domain: String, unitName: String, unit: String, variables: String, secretNames: [String], secrets: String, image: String, volumes: [Volume], watch: (service: String, timer: String)? = nil) -> String {
         Shell.assignments([
             ("domain", domain), ("unit_name", unitName), ("unit", Shell.base64(unit)), ("variables", Shell.base64(variables)),
             ("names", secretNames.joined(separator: " ")), ("secrets", Shell.base64(secrets)),
@@ -139,7 +139,18 @@ enum Scripts {
             systemctl --user daemon-reload
         fi
 
-        """# + directories.map { "[ -e \(Shell.quote($0)) ] || mkdir -p \(Shell.quote($0)) || fail \(Shell.quote("The directory \($0) does not exist, and can't be created without administrator rights. Create it on the server."))\n" }.joined()
+        # $1: directory on the server, $2: path in the container. An empty directory gets the owner that a new volume
+        # would have. Otherwise only root in the container could write there. Directories with content stay as they are
+        prepare() {
+            [ -e "$1" ] || mkdir -p "$1" || fail "The directory $1 does not exist, and can't be created without administrator rights. Create it on the server."
+            if [ ! -d "$1" ] || [ ! -r "$1" ] || [ -n "$(ls -A "$1")" ]; then return 0; fi
+            owner=$(podman run --rm --network none --entrypoint stat "$image" -c %u:%g "$2" 2>/dev/null || podman run --rm --network none --entrypoint sh "$image" -c 'echo "$(id -u):$(id -g)"' 2>/dev/null || true)
+            case "$owner" in ""|0:0|*[!0-9:]*) return 0 ;; esac
+            if [ "$(id -u)" = 0 ]; then chown "$owner" "$1"; else podman unshare chown "$owner" "$1"; fi || fail "The directory $1 could not be given to the user $owner of the container."
+            echo "$1 belongs to the user $owner of the container"
+        }
+
+        """# + "image=\(Shell.quote(image))\n" + volumes.filter { $0.source.hasPrefix("/") }.map { "prepare \(Shell.quote($0.source)) \(Shell.quote($0.target))\n" }.joined()
     }
 
     /// Own programs of the user, such as podman-compose. A login adds these directories, a command through SSH doesn't
