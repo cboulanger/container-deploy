@@ -239,6 +239,43 @@ final class DeployerTests: XCTestCase {
         XCTAssertTrue(script.contains("prepare '/srv/it'\\''s' ")); XCTAssertFalse(script.contains("named")); XCTAssertTrue(script.contains("image="))
     }
 
+    func testIonosKeyIsNeverAnArgument() async throws {
+        let runner = FakeRunner { program, arguments, _ in
+            if program == "/bin/sh" { return CommandResult(status: 0, output: "a.org\nb.org\n", errors: "") }
+            return CommandResult(status: 0, output: "", errors: "")
+        }
+        var settings = Settings(); settings.python = "/bin/sh"
+        let key = IonosKey(settings: settings, runner: runner, user: "ann")
+        try await key.save("abc.DEF-1_2")
+        XCTAssertFalse(runner.calls.contains { $0.arguments.contains { $0.contains("DEF") } })
+        XCTAssertTrue(runner.calls[0].input.contains("-w \"abc.DEF-1_2\"\n"))
+        let domains = try await key.domains()
+        XCTAssertEqual(domains, ["a.org", "b.org"])
+        for wrong in ["", "abc", "abc.", "a.b\"c", "a.b c", "a.b\n-w"] { XCTAssertFalse(IonosKey.isValid(wrong), wrong) }
+        let count = runner.calls.count
+        let refused = await message { try await key.save("a.b\ndelete-keychain") }
+        XCTAssertTrue(refused.contains("prefix.secret")); XCTAssertEqual(runner.calls.count, count)
+    }
+
+    func testMissingIonosKey() async throws {
+        let runner = FakeRunner { program, _, _ in
+            program == "/bin/sh" ? CommandResult(status: 1, output: "", errors: "No API key found. Run \"login\" on a Mac, or set IONOS_API_KEY.") : CommandResult(status: 0, output: Self.facts, errors: "")
+        }
+        var settings = Settings(); settings.python = "/bin/sh"
+        let deployer = Deployer(settings: settings, runner: runner)
+        let missing = await message { var p = sample(); p.hostPort = 0; _ = try await deployer.plan(p) }
+        XCTAssertTrue(missing.contains("settings of the app"), missing)
+    }
+
+    func testWrongPassword() async throws {
+        let runner = FakeRunner { _, arguments, _ in arguments.last!.contains("sudo -k -S") ? CommandResult(status: 1, output: "", errors: "") : CommandResult(status: 0, output: Self.facts, errors: "") }
+        var p = sample(); p.manageDNS = false; p.hostPort = 0
+        let deployer = Deployer(settings: Settings(), runner: runner)
+        let plan = try await deployer.plan(p)
+        let refused = await message { try await deployer.deploy(plan, password: "x", secrets: [:]) }
+        XCTAssertTrue(DeployError.isWrongPassword(refused)); XCTAssertTrue(Scripts.updateCommand("x", password: "y").contains("does not accept this password"))
+    }
+
     func testSiteThatIsOnlyShown() async throws {
         var p = sample(); p.image = ""; p.onlyShown = true; p.containerName = "omp_app"
         XCTAssertTrue(p.isExternal); XCTAssertEqual(Check.problems(of: p), [])

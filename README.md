@@ -6,7 +6,7 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 
 - macOS 14 or later, with Apple's Command Line Tools (`xcode-select --install`)
 - Servers with Linux and systemd that you reach with `ssh NAME` without a password. On Debian and Ubuntu, the app installs Podman, nginx, certbot or Caddy if they are missing
-- For DNS records: the API key of IONOS in the keychain, saved with `python3 Resources/ionos-dns.py login`
+- For DNS records: an API key of IONOS. Enter it in the settings of the app (⌘,)
 
 ## Kinds of sites
 
@@ -16,7 +16,7 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 | Has its own update command | Runs the command and shows state and messages. For everything that is installed in another way, such as containers of root or services without a container |
 | Only shown, updated by hand | Shows state and messages, and has no button for updates. For sites whose update needs several steps by hand. If a site has several containers, enter the name of the one to show |
 
-- **Update commands that call sudo:** switch on "The command asks for the password for sudo". The app asks for it before each update. On the server, sudo reads it from a file in memory (`$XDG_RUNTIME_DIR`), which only you can read and which is deleted when the command has ended.
+- **Update commands that call sudo:** switch on "The command asks for the password for sudo". The app asks for it before each update, unless it is in the keychain. On the server, sudo reads it from a file in memory (`$XDG_RUNTIME_DIR`), which only you can read and which is deleted when the command has ended.
 - **Taking over a site:** if nginx has a site for the domain already, the profile must allow replacing it. The former file is kept in `/var/lib/container-deploy/nginx`, and is put back if the deployment fails. The app refuses this while something still listens on the former port, so that two programs never use the same data. Removing the site later does not bring the former file back.
 - **Directories as volumes:** enter paths such as `/home/me/data/app.example.org/data`. The app creates them, and gives empty ones to the user of the container, as Podman does with new volumes. With Podman of a normal user, the files then belong to a number such as 100999 on the server. `podman unshare ls -l PATH` shows them as the container sees them.
 - **Containers that hang:** "Restart it if it does not answer any more" adds a timer of systemd that asks the health check every minute, and restarts the container after three failures.
@@ -24,6 +24,13 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 ## Updates of images
 
 A badge shows that the registry has another image for the tag of a site, such as `latest` or `edge`, than the one that runs. The app compares the digests when it checks the sites (⌘R), and asks the registries again every hour. It downloads no image for this and uses no account, so there is no badge for private images, nor for images that were built on the server or that the app can't see, such as containers of root.
+
+## Passwords and keys
+
+- **Password for sudo:** the app asks for it when it needs it, and forgets it afterwards. If you tick "Save in the keychain", it is kept in the login keychain of macOS, one for each server. Whoever can use this app on your unlocked Mac can then change the server. A saved password that sudo refuses is deleted.
+- **API key of IONOS:** is in the login keychain too, in the entry `ionos-dns-api`, which `ionos-dns.py` uses in the Terminal as well. All programs that you run can therefore read it through `/usr/bin/security`.
+- **After you build the app again,** macOS asks once for each saved password whether the app may read it, because the app is not signed with a certificate of Apple.
+- The settings (⌘,) show what is saved, and remove it.
 
 ## Import and export
 

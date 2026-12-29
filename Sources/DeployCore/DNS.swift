@@ -12,8 +12,15 @@ public struct DNS: Sendable {
     private func call(_ arguments: [String], show: Bool) async throws -> CommandResult {
         guard FileManager.default.isExecutableFile(atPath: python) else { throw DeployError("Python is missing at \(python). \"xcode-select --install\" installs it.") }
         let result = try await runner.run(python, ["-I", script] + arguments, input: "", onLine: show ? log : nil)
+        if result.status != 0 && result.reason.contains("No API key found") {
+            throw DeployError("The API key of IONOS is missing. Enter it in the settings of the app (⌘,), or switch off \"Set the DNS record at IONOS\" in the profile.")
+        }
         if result.status != 0 { throw DeployError(result.reason) }
         return result
+    }
+
+    func zones() async throws -> [String] {
+        try await call(["zones"], show: false).output.split(whereSeparator: \.isNewline).map(String.init)
     }
 
     func records(_ domain: String) async throws -> [Record] {

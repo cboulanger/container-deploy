@@ -23,6 +23,7 @@ struct ContainerDeployApp: App {
                 Button("Check All Sites") { model.refresh() }.keyboardShortcut("r")
             }
         }
+        SwiftUI.Settings { SettingsView().environmentObject(model) }
     }
 }
 

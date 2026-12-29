@@ -4,6 +4,8 @@ public struct DeployError: Error, LocalizedError, Equatable {
     public let message: String
     public init(_ message: String) { self.message = message }
     public var errorDescription: String? { message }
+    /// A saved password that sudo refuses must not be used again
+    public static func isWrongPassword(_ message: String) -> Bool { message.contains("does not accept this password") }
 }
 
 /// Checks of everything that ends up in a shell, a configuration file or the arguments of a program

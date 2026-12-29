@@ -60,6 +60,7 @@ final class Model: ObservableObject {
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private let store: ProfileStore
     private var settings = Settings()
+    var ionosKey: IonosKey { IonosKey(settings: settings) }
 
     private init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -222,19 +223,19 @@ final class Model: ObservableObject {
 
     func preparePlan(_ profile: Profile) {
         let taken = Set(profiles.filter { $0.sshHost == profile.sshHost && $0.id != profile.id }.map(\.hostPort))
-        start(profile, "Preparing the plan") { deployer in
+        start(profile, "Preparing the plan") { deployer, _ in
             let plan = try await deployer.plan(profile, taken: taken)
             await MainActor.run { self.sheet = .plan(plan) }
             return "The plan is ready"
         }
     }
 
-    func deploy(_ plan: Plan, password: String) {
+    func deploy(_ plan: Plan, password: SudoPassword) {
         let profile = plan.profile, secrets = newSecrets[plan.profile.id] ?? [:]
         // Port and proxy are fixed from now on
         do { try store.save(profile) } catch { problem = error.localizedDescription; return }
         load()
-        start(profile, "Deployment", canRollBack: true) { deployer in
+        start(profile, "Deployment", password: plan.needsPassword ? password : nil, canRollBack: true) { deployer, password in
             try await deployer.deploy(plan, password: password, secrets: secrets)
             await MainActor.run { self.newSecrets[profile.id] = nil }
             return "https://\(profile.domain) is deployed"
@@ -243,24 +244,25 @@ final class Model: ObservableObject {
 
     /// Asks for the password first if the update needs it
     func askAndUpdate(_ profile: Profile) {
-        if profile.isExternal && profile.updateNeedsPassword { sheet = .password(profile) } else { update(profile) }
+        guard profile.isExternal && profile.updateNeedsPassword else { return update(profile) }
+        if Keychain.has(profile.sshHost) { update(profile, password: .saved()) } else { sheet = .password(profile) }
     }
 
-    func update(_ profile: Profile, password: String = "") {
-        start(profile, "Update", canRollBack: !profile.isExternal) { deployer in
+    func update(_ profile: Profile, password: SudoPassword? = nil) {
+        start(profile, "Update", password: password, canRollBack: !profile.isExternal) { deployer, password in
             try await deployer.update(profile, password: password) ? "The update is running" : "The newest version was running already"
         }
     }
 
     func rollBack(_ profile: Profile) {
-        start(profile, "Back to the previous image") { deployer in
+        start(profile, "Back to the previous image") { deployer, _ in
             try await deployer.rollBack(profile)
             return "The previous image is running"
         }
     }
 
-    func remove(_ profile: Profile, password: String, deleteDNS: Bool) {
-        start(profile, "Removal") { deployer in
+    func remove(_ profile: Profile, password: SudoPassword, deleteDNS: Bool) {
+        start(profile, "Removal", password: profile.proxy == .none ? nil : password) { deployer, password in
             let kept = try await deployer.remove(profile, password: password, deleteDNS: deleteDNS)
             await MainActor.run {
                 self.forget(profile)
@@ -272,7 +274,7 @@ final class Model: ObservableObject {
 
     func stop(_ profile: Profile) { tasks[profile.id]?.cancel() }
 
-    private func start(_ profile: Profile, _ title: String, canRollBack: Bool = false, _ work: @escaping @Sendable (Deployer) async throws -> String) {
+    private func start(_ profile: Profile, _ title: String, password: SudoPassword? = nil, canRollBack: Bool = false, _ work: @escaping @Sendable (Deployer, String) async throws -> String) {
         guard !isBusy(profile) else { return }
         let id = profile.id
         runs[id] = Run(title: title)
@@ -282,11 +284,25 @@ final class Model: ObservableObject {
         }
         tasks[id] = Task {
             var failure: String?, message = ""
-            do { message = try await work(deployer) } catch { failure = error.localizedDescription }
+            let host = profile.sshHost
+            do {
+                // Not on the main thread, because macOS may ask whether the app may read it
+                let text = try await Task.detached { try password?.value(for: host) ?? "" }.value
+                message = try await work(deployer, text)
+            } catch { failure = error.localizedDescription }
+            if let password { remember(password, host, failure) }
             // Let the last lines arrive
             try? await Task.sleep(nanoseconds: 100_000_000)
             finish(profile, message: message, failure: failure, canRollBack: canRollBack)
         }
+    }
+
+    /// Saves a password that sudo has not refused, and forgets a saved one that it has
+    private func remember(_ password: SudoPassword, _ host: String, _ failure: String?) {
+        do {
+            if DeployError.isWrongPassword(failure ?? "") { if password.isSaved { try Keychain.remove(host) }
+            } else if password.save && !password.isSaved && !password.text.isEmpty { try Keychain.save(password.text, for: host) }
+        } catch { problem = error.localizedDescription }
     }
 
     private func add(_ event: Event, to id: UUID) {

@@ -46,15 +46,34 @@ struct OutputText: NSViewRepresentable {
     }
 }
 
+/// What the user has entered, or that the keychain has the password
+struct SudoPassword: Sendable {
+    var text = ""
+    var save = false
+    var isSaved = false
+    var isMissing: Bool { text.isEmpty && !isSaved }
+
+    static func saved() -> SudoPassword { SudoPassword(isSaved: true) }
+
+    /// macOS may show a question, so this must not run on the main thread
+    func value(for host: String) throws -> String { isSaved ? try Keychain.read(host) : text }
+}
+
 struct PasswordField: View {
     let host: String
-    @Binding var password: String
+    @Binding var password: SudoPassword
 
     var body: some View {
         HStack {
-            SecureField("Password for sudo on \(host)", text: $password).frame(maxWidth: 320)
-            Text("Used only for this run, and not stored").font(.caption).foregroundStyle(.secondary)
+            if password.isSaved {
+                Label("The password for sudo on \(host) comes from the keychain", systemImage: "key").foregroundStyle(.secondary)
+                Button("Enter Another") { password.isSaved = false }.controlSize(.small)
+            } else {
+                SecureField("Password for sudo on \(host)", text: $password.text).frame(maxWidth: 320)
+                Toggle("Save in the keychain", isOn: $password.save).toggleStyle(.checkbox)
+            }
         }
+        .onAppear { password.isSaved = Keychain.has(host) }
     }
 }
 
@@ -62,7 +81,7 @@ struct PlanView: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     let plan: Plan
-    @State private var password = ""
+    @State private var password = SudoPassword()
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -78,7 +97,7 @@ struct PlanView: View {
                     model.deploy(plan, password: password)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(plan.needsPassword && password.isEmpty)
+                .disabled(plan.needsPassword && password.isMissing)
             }
         }
         .padding()
@@ -182,7 +201,7 @@ struct UpdateView: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     let profile: Profile
-    @State private var password = ""
+    @State private var password = SudoPassword()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -199,7 +218,7 @@ struct UpdateView: View {
                     model.update(profile, password: password)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(password.isEmpty)
+                .disabled(password.isMissing)
             }
         }
         .padding()
@@ -213,7 +232,7 @@ struct DeleteView: View {
     let profile: Profile
     @State private var fromServer = false
     @State private var deleteDNS = false
-    @State private var password = ""
+    @State private var password = SudoPassword()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
