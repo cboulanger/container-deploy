@@ -6,14 +6,14 @@ struct EditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State var profile: Profile
     let isNew: Bool
-    private enum Management { case app, command, hand }
+    private enum Management { case app, command, hand, health }
     @State private var management: Management
     private var external: Bool { management != .app }
     @State private var problems: [String] = []
 
     init(profile: Profile, isNew: Bool) {
         _profile = State(initialValue: profile)
-        _management = State(initialValue: profile.onlyShown ? .hand : profile.isExternal ? .command : .app)
+        _management = State(initialValue: profile.isHealthOnly ? .health : profile.onlyShown ? .hand : profile.isExternal ? .command : .app)
         self.isNew = isNew
     }
 
@@ -21,7 +21,7 @@ struct EditorView: View {
         VStack(spacing: 0) {
             Form {
                 site
-                if external { ownCommand } else {
+                if management == .health { healthOnly } else if external { ownCommand } else {
                     container
                     volumes
                     variables
@@ -53,12 +53,14 @@ struct EditorView: View {
         var edited = profile
         edited.onlyShown = management == .hand
         if management != .command { edited.updateCommand = ""; edited.updateNeedsPassword = false }
-        if !external { edited.containerName = "" }
-        for path in [\Profile.domain, \.ipv4, \.ipv6, \.sshHost, \.image, \.tag, \.healthPath, \.memory, \.cpus, \.certificateEmail, \.updateCommand, \.logCommand, \.containerName, \.signInPaths, \.permissionsPolicy] {
+        if !external || management == .health { edited.containerName = "" }
+        if management == .health { edited.hostPort = 0; edited.logCommand = "" } else { edited.healthURL = "" }
+        for path in [\Profile.domain, \.ipv4, \.ipv6, \.sshHost, \.image, \.tag, \.healthPath, \.memory, \.cpus, \.certificateEmail, \.updateCommand, \.logCommand, \.containerName, \.healthURL, \.signInPaths, \.permissionsPolicy] {
             edited[keyPath: path] = edited[keyPath: path].trimmingCharacters(in: .whitespacesAndNewlines)
         }
         problems = Check.problems(of: edited)
         if management == .command && !edited.isExternal { problems.append("Enter the update command.") }
+        if management == .health && !edited.isHealthOnly { problems = ["Enter the address of the health check."] }
         guard problems.isEmpty else { return }
         if let problem = model.save(edited) { problems = [problem] } else { dismiss() }
     }
@@ -69,14 +71,17 @@ struct EditorView: View {
 
     private var site: some View {
         Section("Site") {
-            TextField("Domain", text: $profile.domain, prompt: Text("app.example.org"))
-            TextField("IP address", text: $profile.ipv4, prompt: Text("203.0.113.10"))
-            TextField("IPv6 address", text: $profile.ipv6, prompt: Text("optional"))
+            if management == .health { TextField("Name", text: $profile.domain, prompt: Text("app-database")) } else {
+                TextField("Domain", text: $profile.domain, prompt: Text("app.example.org"))
+                TextField("IP address", text: $profile.ipv4, prompt: Text("203.0.113.10"))
+                TextField("IPv6 address", text: $profile.ipv6, prompt: Text("optional"))
+            }
             TextField("SSH host", text: $profile.sshHost, prompt: Text("name from ~/.ssh/config, or user@address"))
             Picker("Container", selection: $management) {
                 Text("Managed by this app").tag(Management.app)
                 Text("Has its own update command").tag(Management.command)
                 Text("Only shown, updated by hand").tag(Management.hand)
+                Text("Only its health check").tag(Management.health)
             }
             if !external { Toggle("Set the DNS record at IONOS", isOn: $profile.manageDNS) }
         }
@@ -93,6 +98,12 @@ struct EditorView: View {
             number("Port on the server", $profile.hostPort)
             health
         } footer: { Text((management == .command ? "The app runs this command on the server and shows the state." : "The app shows the state and the messages.") + " It never touches the container, the web server or the DNS record.").foregroundStyle(.secondary) }
+    }
+
+    private var healthOnly: some View {
+        Section {
+            TextField("Address", text: $profile.healthURL, prompt: Text("http://database:6333/healthz"))
+        } footer: { Text("The server asks this address. The host can be the name of a container in a network of Podman, localhost, or any other host.").foregroundStyle(.secondary) }
     }
 
     @ViewBuilder private var health: some View {

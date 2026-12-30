@@ -257,7 +257,7 @@ public struct Deployer: Sendable {
     @discardableResult
     public func update(_ p: Profile, password: String = "") async throws -> Bool {
         try Check.validate(p)
-        if p.onlyShown { throw DeployError("The app only shows this site. It is updated by hand.") }
+        if p.onlyShown || p.isHealthOnly { throw DeployError("The app only shows this site. It is updated by hand.") }
         let server = server(p)
         if p.isExternal {
             try step("Run the update command on the server \(p.sshHost)")
@@ -316,17 +316,18 @@ public struct Deployer: Sendable {
 
     public func logs(_ p: Profile, lines: Int = 300) async throws -> String {
         try Check.validate(p)
+        if p.isHealthOnly { throw DeployError("The app only checks whether this service answers.") }
         if p.isExternal && !p.logCommand.isEmpty { return try await server(p).run(Scripts.ownCommand(p.logCommand), quiet: true).output }
         return try await server(p).run(Scripts.logs(container: p.shownContainer, port: p.hostPort, lines: lines), quiet: true).output
     }
 
     /// The state of all sites on one server, with one connection
     public func status(_ profiles: [Profile]) async -> [UUID: SiteStatus] {
-        let valid = profiles.filter { Check.problems(of: $0).isEmpty && $0.hostPort != 0 }
+        let valid = profiles.filter { Check.problems(of: $0).isEmpty && ($0.hostPort != 0 || $0.isHealthOnly) }
         guard let first = valid.first else { return [:] }
         var found: [UUID: SiteStatus] = [:]
         do {
-            let output = try await server(first).run(Scripts.status(valid.map { ($0.domain, $0.shownContainer, $0.hostPort, $0.healthPath) }), quiet: true).output
+            let output = try await server(first).run(Scripts.status(valid.filter { !$0.isHealthOnly }.map { ($0.domain, $0.shownContainer, $0.hostPort, $0.healthPath) }) + Scripts.addresses(valid.filter(\.isHealthOnly).map { ($0.domain, $0.healthURL) }), quiet: true).output
             let facts = ServerFacts(output: output)
             for p in valid {
                 let parts = facts[p.domain].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
@@ -340,7 +341,7 @@ public struct Deployer: Sendable {
             for p in valid { var s = SiteStatus(); s.error = error.localizedDescription; found[p.id] = s }
         }
         await withTaskGroup(of: (UUID, [String], Date?).self) { group in
-            for p in valid { group.addTask { (p.id, await DNS.dig(runner, ["A", p.domain]), await certificate(p)) } }
+            for p in valid where !p.isHealthOnly { group.addTask { (p.id, await DNS.dig(runner, ["A", p.domain]), await certificate(p)) } }
             for await (id, addresses, until) in group { found[id]?.addresses = addresses; found[id]?.certificateUntil = until }
         }
         return found

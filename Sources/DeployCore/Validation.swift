@@ -63,11 +63,24 @@ public enum Check {
 
     static func isSingleLine(_ text: String) -> Bool { !text.unicodeScalars.contains { $0.value < 32 || $0.value == 127 } }
 
+    /// Host and port of the address of a health check, or nil if it is not valid
+    static func healthAddress(_ text: String) -> (host: String, port: Int)? {
+        guard only(text, alphanumeric.union("._-/+~%?=&,:")), let url = URLComponents(string: text), ["http", "https"].contains(url.scheme ?? ""),
+              let host = url.host, isVolumeName(host), url.user == nil, (1...65535).contains(url.port ?? 80) else { return nil }
+        return (host, url.port ?? (url.scheme == "https" ? 443 : 80))
+    }
+
     /// Everything that is wrong with a profile, in words for the user
     public static func problems(of p: Profile) -> [String] {
         var found: [String] = []
         func require(_ valid: Bool, _ message: String) { if !valid { found.append(message) } }
 
+        if p.isHealthOnly {
+            require(isVolumeName(p.domain), "The name may contain only letters, digits, dots, hyphens and underscores.")
+            require(isSSHHost(p.sshHost), "The SSH host must be a name from ~/.ssh/config, or user@address.")
+            require(healthAddress(p.healthURL) != nil, "The address of the health check must have the form http://name:8000/health.")
+            return found
+        }
         require(isDomain(p.domain), "The domain must be a full name in lower case, such as app.example.org.")
         require(isIPv4(p.ipv4), "The IP address must have the form 203.0.113.10.")
         require(p.ipv6.isEmpty || isIPv6(p.ipv6), "The IPv6 address is not valid.")

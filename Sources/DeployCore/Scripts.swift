@@ -249,6 +249,27 @@ enum Scripts {
 
     """#
 
+    /// Asks the addresses of services, whose hosts can be names of containers. The server itself doesn't know these names,
+    /// but the DNS server of Podman, which listens on the address of each network, also of networks of root
+    static func addresses(_ services: [(name: String, url: String)]) -> String {
+        guard !services.isEmpty else { return "" }
+        return #"""
+        address() {
+            name=$1 url=$2 host=$3 port=$4 found=
+            for gateway in $(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^(podman|cni-podman)/ { split($4, a, "/"); print a[1] }'); do
+                found=$(dig +short +time=1 +tries=1 "@$gateway" "$host" A 2>/dev/null | awk '/^[0-9.]+$/ { print; exit }' || true)
+                [ -z "$found" ] || break
+            done
+            if [ -n "$found" ]; then set -- --resolve "$host:$port:$found"; else set --; fi
+            code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' "$@" "$url" 2>/dev/null || true)
+            printf 'fact %s=%s\n' "$name" "|$code|0"
+        }
+
+        """# + services.compactMap { service in
+            Check.healthAddress(service.url).map { "address \(Shell.quote(service.name)) \(Shell.quote(service.url)) \(Shell.quote($0.host)) \($0.port)\n" }
+        }.joined()
+    }
+
     static func status(_ sites: [(domain: String, container: String, port: Int, path: String)]) -> String {
         #"""
         site() {

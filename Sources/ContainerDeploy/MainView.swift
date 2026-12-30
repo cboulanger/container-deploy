@@ -77,7 +77,7 @@ struct SiteState {
 
     init(_ profile: Profile, _ status: SiteStatus?, checking: Bool, running: Bool) {
         guard let status else {
-            (color, text) = (.secondary, running ? "working" : checking ? "checking" : profile.hostPort == 0 ? "not deployed yet" : "unknown")
+            (color, text) = (.secondary, running ? "working" : checking ? "checking" : profile.hostPort == 0 && !profile.isExternal ? "not deployed yet" : "unknown")
             return
         }
         if running { (color, text) = (.accentColor, "working") } else if !status.error.isEmpty { (color, text) = (.red, "no connection")
@@ -159,7 +159,7 @@ struct SiteView: View {
 
     private var actions: some View {
         HStack {
-            if profile.onlyShown {
+            if profile.onlyShown || profile.isHealthOnly {
                 // Nothing to deploy or update here
             } else if isDeployed || profile.isExternal {
                 Button("Update") { model.askAndUpdate(profile) }.buttonStyle(.borderedProminent).help("Download and start the newest image of the tag")
@@ -167,8 +167,8 @@ struct SiteView: View {
             } else {
                 Button("Deploy…") { model.preparePlan(profile) }.buttonStyle(.borderedProminent)
             }
-            Button("Open") { if let url = URL(string: "https://\(profile.domain)") { NSWorkspace.shared.open(url) } }
-            Button("Logs") { model.showLogs(profile) }.disabled(!isDeployed && profile.logCommand.isEmpty)
+            if !profile.isHealthOnly { Button("Open") { if let url = URL(string: "https://\(profile.domain)") { NSWorkspace.shared.open(url) } }
+                Button("Logs") { model.showLogs(profile) }.disabled(!isDeployed && profile.logCommand.isEmpty) }
             Button("Edit Profile") { model.edit(profile) }
             if profile.isOnServer { Button("Remove…", role: .destructive) { model.sheet = .remove(profile) }.help("Remove everything from the server except the data") }
         }
@@ -188,24 +188,30 @@ struct SiteView: View {
                 if model.updates[profile.id] == .current { Text("newest version").foregroundStyle(.secondary) }
             } }
             if let started = status?.started, !started.isEmpty { row("Started") { Text(started + " (server time)") } }
-            row("Port") { Text(profile.hostPort == 0 ? "chosen at the first deployment" : "127.0.0.1:" + String(profile.hostPort)) }
-            row("HTTPS") {
-                if let until = status?.certificateUntil {
-                    let days = Int(until.timeIntervalSinceNow / 86_400)
-                    Text(days < 0 ? "The certificate has expired" : "Certificate valid for \(days) days").foregroundStyle(days < 10 ? Color.red : .primary)
-                } else { Text("No certificate for this domain").foregroundStyle(.secondary) }
-            }
-            row("DNS") {
-                let addresses = status?.addresses ?? []
-                Text(addresses.isEmpty ? "No address" : addresses.joined(separator: ", "))
-                if !addresses.isEmpty && addresses != [profile.ipv4] { Text("instead of \(profile.ipv4)").foregroundStyle(.orange) }
-            }
-            row("Updated by") {
-                if profile.onlyShown { Text("hand, not by this app")
-                } else if profile.isExternal {
-                    Text(profile.updateCommand).textSelection(.enabled)
-                    Text("on the server").foregroundStyle(.secondary)
-                } else { Text("this app") }
+            if profile.isHealthOnly {
+                row("Health check") { Text(profile.healthURL).textSelection(.enabled) }
+                row("Answer") { Text(status.map { $0.httpCode == 0 ? "None" : "HTTP \($0.httpCode)" } ?? "") }
+                row("Server") { Text(profile.sshHost).textSelection(.enabled) }
+            } else {
+                row("Port") { Text(profile.hostPort == 0 ? "chosen at the first deployment" : "127.0.0.1:" + String(profile.hostPort)) }
+                row("HTTPS") {
+                    if let until = status?.certificateUntil {
+                        let days = Int(until.timeIntervalSinceNow / 86_400)
+                        Text(days < 0 ? "The certificate has expired" : "Certificate valid for \(days) days").foregroundStyle(days < 10 ? Color.red : .primary)
+                    } else { Text("No certificate for this domain").foregroundStyle(.secondary) }
+                }
+                row("DNS") {
+                    let addresses = status?.addresses ?? []
+                    Text(addresses.isEmpty ? "No address" : addresses.joined(separator: ", "))
+                    if !addresses.isEmpty && addresses != [profile.ipv4] { Text("instead of \(profile.ipv4)").foregroundStyle(.orange) }
+                }
+                row("Updated by") {
+                    if profile.onlyShown { Text("hand, not by this app")
+                    } else if profile.isExternal {
+                        Text(profile.updateCommand).textSelection(.enabled)
+                        Text("on the server").foregroundStyle(.secondary)
+                    } else { Text("this app") }
+                }
             }
         }
     }

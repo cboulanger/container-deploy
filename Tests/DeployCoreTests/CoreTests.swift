@@ -331,6 +331,24 @@ final class DeployerTests: XCTestCase {
         XCTAssertFalse(Check.problems(of: p).isEmpty)
     }
 
+    func testServiceWithHealthCheckOnly() async throws {
+        var p = Profile(); p.domain = "rag-qdrant"; p.sshHost = "cloud@server"; p.healthURL = "http://qdrant:6333/healthz"
+        XCTAssertTrue(p.isExternal); XCTAssertFalse(p.isOnServer); XCTAssertEqual(Check.problems(of: p), [])
+        XCTAssertEqual(try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(p)).healthURL, p.healthURL)
+        XCTAssertEqual(Check.healthAddress("https://a.example.org/x")?.port, 443)
+        let site = { var s = sample(); s.hostPort = 8001; return s }()
+        let runner = FakeRunner { _, _, _ in CommandResult(status: 0, output: "fact demo.example.org=running|200|0|||\nfact rag-qdrant=|503|0\n", errors: "") }
+        let deployer = Deployer(settings: Settings(), runner: runner)
+        let states = await deployer.status([p, site])
+        XCTAssertEqual(states[p.id]?.httpCode, 503); XCTAssertEqual(states[p.id]?.answers, false); XCTAssertEqual(states[site.id]?.answers, true)
+        XCTAssertTrue(runner.calls.contains { $0.input.contains("address 'rag-qdrant' 'http://qdrant:6333/healthz' 'qdrant' 6333") })
+        XCTAssertFalse(runner.calls.contains { $0.arguments.contains("rag-qdrant") })
+        let before = runner.calls.count
+        let refused = await message { try await deployer.update(p) }, logs = await message { _ = try await deployer.logs(p) }, undeployed = await message { _ = try await deployer.plan(p) }
+        XCTAssertFalse(refused.isEmpty || logs.isEmpty || undeployed.isEmpty); XCTAssertEqual(runner.calls.count, before)
+        for wrong in ["ftp://a/x", "http://-a/x", "http://a/x y", "http://a/$(id)", "file:///etc/passwd", "http://u@a/", "http://a:99999/", "x"] { p.healthURL = wrong; XCTAssertFalse(Check.problems(of: p).isEmpty, wrong) }
+    }
+
     func testImageUpdate() async {
         let d = { (c: Character) in "sha256:" + String(repeating: c, count: 64) }
         let runner = FakeRunner { _, arguments, input in

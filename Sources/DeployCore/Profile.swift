@@ -98,6 +98,8 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var onlyShown = false
     /// Name of the container of a site that the app does not manage. Empty: the one that has the port
     public var containerName = ""
+    /// Not empty: the app only asks this address, from the server, and does nothing else. The host can be the name of a container
+    public var healthURL = ""
 
     public init() {}
 
@@ -144,10 +146,14 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         restartIfHung = try read(.restartIfHung, restartIfHung)
         onlyShown = try read(.onlyShown, onlyShown)
         containerName = try read(.containerName, containerName)
+        healthURL = try read(.healthURL, healthURL)
     }
 
     /// The site has its own command for updates or none, so the app never touches its container, proxy or DNS record
-    public var isExternal: Bool { onlyShown || !updateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    public var isExternal: Bool { onlyShown || isHealthOnly || !updateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// A service without a site of its own, such as the database of another container
+    public var isHealthOnly: Bool { !healthURL.isEmpty }
 
     /// The app has chosen a port, so it has deployed the site or tried to
     public var isOnServer: Bool { !isExternal && hostPort != 0 }
@@ -177,6 +183,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         copy.logCommand = ""
         copy.onlyShown = false
         copy.containerName = ""
+        copy.healthURL = ""
         copy.replaceSite = false
         return copy
     }
