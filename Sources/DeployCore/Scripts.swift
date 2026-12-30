@@ -218,6 +218,29 @@ enum Scripts {
         """#
     }
 
+    /// A container that the app has deployed
+    static func control(unit: String, _ action: ControlAction) -> String {
+        Shell.assignments([("unit", unit), ("action", action.rawValue)]) + #"""
+        [ -e "$HOME/.config/systemd/user/$unit.service" ] || fail "This app has not deployed the site on this server."
+        [ "$action" = stop ] || systemctl --user reset-failed "$unit" 2>/dev/null || true
+        systemctl --user "$action" "$unit" || { journalctl --user -u "$unit" -n 30 --no-pager -o cat >&2 || true; fail "systemctl reports an error."; }
+        # An application that ends with an error code when it is stopped has not failed
+        [ "$action" != stop ] || systemctl --user reset-failed "$unit" 2>/dev/null || true
+        """#
+    }
+
+    /// Any other container of this user. If a service runs it, the service has to do it, otherwise it would start the container again
+    static func control(container: String, port: Int, _ action: ControlAction) -> String {
+        Shell.assignments([("container", container), ("port", String(port)), ("action", action.rawValue)]) + findByPort + #"""
+        if [ -z "$container" ] || ! podman container exists "$container"; then fail "The container was not found on the server."; fi
+        unit=$(podman container inspect -f '{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}' "$container" 2>/dev/null || true)
+        # podman-compose names a service for all containers together, which need not exist
+        case "$unit" in ''|'<no value>'|podman-compose@*) unit= ;; esac
+        if [ -n "$unit" ] && systemctl --user cat "$unit" >/dev/null 2>&1; then systemctl --user "$action" "$unit"
+        else podman "$action" "$container" >/dev/null; fi
+        """#
+    }
+
     static func health(domain: String, port: Int, path: String, timeout: Int, container: String) -> String {
         Shell.assignments([("domain", domain), ("url", "http://127.0.0.1:\(port)\(path)"), ("timeout", String(timeout)), ("container", container)]) + #"""
         end=$(($(date +%s) + timeout))
@@ -285,7 +308,9 @@ enum Scripts {
             fi
             code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Host: $domain" -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port$path" 2>/dev/null || true)
             if podman image exists "localhost/container-deploy/$domain:previous"; then previous=1; else previous=0; fi
-            printf 'fact %s=%s\n' "$domain" "$state|$code|$previous|${image:-|}|$digests"
+            service=
+            if [ -e "$HOME/.config/systemd/user/container-deploy-$domain.service" ]; then service=$(systemctl --user show -p ActiveState --value "container-deploy-$domain.service" 2>/dev/null || true); fi
+            printf 'fact %s=%s\n' "$domain" "$state|$code|$previous|${image:-|}|$digests|$service"
         }
 
         """# + sites.map { "site \(Shell.quote($0.domain)) \(Shell.quote($0.container)) \($0.port) \(Shell.quote($0.path))\n" }.joined()

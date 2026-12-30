@@ -209,21 +209,24 @@ struct UpdateView: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     let profile: Profile
+    /// nil: update
+    let action: ControlAction?
+    private var title: String { action?.title ?? "Update" }
     @State private var password = SudoPassword()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Update \(profile.domain)").font(.headline)
+            Text("\(title) \(profile.domain)").font(.headline)
             Text("This command runs on the server \(profile.sshHost):")
-            Text(profile.updateCommand).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+            Text(action.map { profile.controlCommand.replacingOccurrences(of: "ACTION", with: $0.rawValue) } ?? profile.updateCommand).font(.system(.body, design: .monospaced)).textSelection(.enabled)
             PasswordField(host: profile.sshHost, password: $password)
             Text("sudo on the server reads the password from a file in memory, which is deleted when the command has ended.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Update") {
+                Button(title) {
                     dismiss()
-                    model.update(profile, password: password)
+                    if let action { model.control(profile, action, password: password) } else { model.update(profile, password: password) }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(password.isMissing)

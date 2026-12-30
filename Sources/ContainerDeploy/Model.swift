@@ -24,7 +24,7 @@ enum Sheet: Identifiable {
     case output(UUID)
     case delete(Profile)
     case remove(Profile)
-    case password(Profile)
+    case password(Profile, ControlAction?)
     case importing([ImportItem])
     case exporting(Set<UUID>)
 
@@ -36,11 +36,15 @@ enum Sheet: Identifiable {
         case .output(let id): "output" + id.uuidString
         case .delete(let p): "delete" + p.id.uuidString
         case .remove(let p): "remove" + p.id.uuidString
-        case .password(let p): "password" + p.id.uuidString
+        case .password(let p, _): "password" + p.id.uuidString
         case .importing: "import"
         case .exporting: "export"
         }
     }
+}
+
+extension ControlAction {
+    var title: String { rawValue.capitalized }
 }
 
 @MainActor
@@ -254,12 +258,25 @@ final class Model: ObservableObject {
     /// Asks for the password first if the update needs it
     func askAndUpdate(_ profile: Profile) {
         guard profile.isExternal && profile.updateNeedsPassword else { return update(profile) }
-        if Keychain.has(profile.sshHost) { update(profile, password: .saved()) } else { sheet = .password(profile) }
+        if Keychain.has(profile.sshHost) { update(profile, password: .saved()) } else { sheet = .password(profile, nil) }
     }
 
     func update(_ profile: Profile, password: SudoPassword? = nil) {
         start(profile, "Update", password: password, canRollBack: !profile.isExternal) { deployer, password in
             try await deployer.update(profile, password: password) ? "The update is running" : "The newest version was running already"
+        }
+    }
+
+    /// Asks for the password first if the command needs it
+    func askAndControl(_ profile: Profile, _ action: ControlAction) {
+        guard profile.controlNeedsPassword else { return control(profile, action) }
+        if Keychain.has(profile.sshHost) { control(profile, action, password: .saved()) } else { sheet = .password(profile, action) }
+    }
+
+    func control(_ profile: Profile, _ action: ControlAction, password: SudoPassword? = nil) {
+        start(profile, action.title, password: password) { deployer, password in
+            try await deployer.control(profile, action, password: password)
+            return action == .stop ? "The container is stopped" : "The container is running"
         }
     }
 

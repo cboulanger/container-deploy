@@ -17,7 +17,7 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 | Only shown, updated by hand | Shows state and messages, and has no button for updates. For sites whose update needs several steps by hand. If a site has several containers, enter the name of the one to show |
 | Only its health check | Asks one address from the server and shows whether it answers. For services without a domain, such as the database of another container |
 
-- **Update commands that call sudo:** switch on "The command asks for the password for sudo". The app asks for it before each update, unless it is in the keychain. On the server, sudo reads it from a file in memory (`$XDG_RUNTIME_DIR`), which only you can read and which is deleted when the command has ended.
+- **Update commands that call sudo:** switch on "sudo asks for the password". The app asks for it before each update, unless it is in the keychain. On the server, sudo reads it from a file in memory (`$XDG_RUNTIME_DIR`), which only you can read and which is deleted when the command has ended.
 - **Health checks of containers without a port on the server:** the host in the address can be the name of the container in its network, such as `http://qdrant:6333/healthz`. The server asks the DNS server of Podman for it, with `dig`. This works with networks of root. Networks of a normal user can't be reached from the server itself, so publish a port on 127.0.0.1 there.
 - **Taking over a site:** if nginx has a site for the domain already, the profile must allow replacing it. The former file is kept in `/var/lib/container-deploy/nginx`, and is put back if the deployment fails. The app refuses this while something still listens on the former port, so that two programs never use the same data. Removing the site later does not bring the former file back.
 - **Directories as volumes:** enter paths such as `/home/me/data/app.example.org/data`. The app creates them, and gives empty ones to the user of the container, as Podman does with new volumes. With Podman of a normal user, the files then belong to a number such as 100999 on the server. `podman unshare ls -l PATH` shows them as the container sees them.
@@ -26,6 +26,14 @@ A small Mac app that deploys and updates Podman containers on your servers, with
 ## Updates of images
 
 A badge shows that the registry has another image for the tag of a site, such as `latest` or `edge`, than the one that runs. The app compares the digests when it checks the sites (⌘R), and asks the registries again every hour. It downloads no image for this and uses no account, so there is no badge for private images, nor for images that were built on the server or that the app can't see, such as containers of root.
+
+## Stopping and starting
+
+"Stop…", "Start" and "Restart" act on the container. After a start, the app waits until the site answers.
+
+- **Managed by this app:** the service of the container is stopped, so it stays off until you start it, update the site or restart the server.
+- **Other containers of the same user:** the app uses the service that runs the container, or Podman itself. Only the container that the app shows is stopped, not others of the same Compose file.
+- **Containers of root and services without a container:** enter a command in the profile, such as `sudo systemctl ACTION zotero-rag`. The app replaces `ACTION` by `stop`, `start` or `restart`. Without this command there are no buttons.
 
 ## Removing a site
 

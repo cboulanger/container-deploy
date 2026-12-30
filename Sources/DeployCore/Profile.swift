@@ -49,6 +49,11 @@ public struct Variable: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// What can be done with a container besides an update. The words are those of systemctl and podman
+public enum ControlAction: String, Sendable, CaseIterable {
+    case start, stop, restart
+}
+
 /// Describes one site
 public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID()
@@ -100,6 +105,8 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
     public var containerName = ""
     /// Not empty: the app only asks this address, from the server, and does nothing else. The host can be the name of a container
     public var healthURL = ""
+    /// Stops and starts a site that the app does not manage. The word ACTION stands for stop, start or restart
+    public var controlCommand = ""
 
     public init() {}
 
@@ -147,6 +154,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         onlyShown = try read(.onlyShown, onlyShown)
         containerName = try read(.containerName, containerName)
         healthURL = try read(.healthURL, healthURL)
+        controlCommand = try read(.controlCommand, controlCommand)
     }
 
     /// The site has its own command for updates or none, so the app never touches its container, proxy or DNS record
@@ -154,6 +162,9 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
 
     /// A service without a site of its own, such as the database of another container
     public var isHealthOnly: Bool { !healthURL.isEmpty }
+
+    /// Stopping and starting calls sudo, which asks for the password
+    public var controlNeedsPassword: Bool { isExternal && updateNeedsPassword && controlCommand.contains("sudo") }
 
     /// The app has chosen a port, so it has deployed the site or tried to
     public var isOnServer: Bool { !isExternal && hostPort != 0 }
@@ -184,6 +195,7 @@ public struct Profile: Codable, Equatable, Identifiable, Sendable {
         copy.onlyShown = false
         copy.containerName = ""
         copy.healthURL = ""
+        copy.controlCommand = ""
         copy.replaceSite = false
         return copy
     }

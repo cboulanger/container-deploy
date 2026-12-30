@@ -52,10 +52,11 @@ struct EditorView: View {
     private func save() {
         var edited = profile
         edited.onlyShown = management == .hand
-        if management != .command { edited.updateCommand = ""; edited.updateNeedsPassword = false }
+        if management != .command { edited.updateCommand = "" }
+        if !external || management == .health { edited.updateNeedsPassword = false; edited.controlCommand = "" }
         if !external || management == .health { edited.containerName = "" }
         if management == .health { edited.hostPort = 0; edited.logCommand = "" } else { edited.healthURL = "" }
-        for path in [\Profile.domain, \.ipv4, \.ipv6, \.sshHost, \.image, \.tag, \.healthPath, \.memory, \.cpus, \.certificateEmail, \.updateCommand, \.logCommand, \.containerName, \.healthURL, \.signInPaths, \.permissionsPolicy] {
+        for path in [\Profile.domain, \.ipv4, \.ipv6, \.sshHost, \.image, \.tag, \.healthPath, \.memory, \.cpus, \.certificateEmail, \.updateCommand, \.logCommand, \.containerName, \.healthURL, \.controlCommand, \.signInPaths, \.permissionsPolicy] {
             edited[keyPath: path] = edited[keyPath: path].trimmingCharacters(in: .whitespacesAndNewlines)
         }
         problems = Check.problems(of: edited)
@@ -91,13 +92,14 @@ struct EditorView: View {
         Section {
             if management == .command {
                 TextField("Update command on the server", text: $profile.updateCommand, prompt: Text("~/app.example.org/manage.sh update"))
-                Toggle("The command asks for the password for sudo", isOn: $profile.updateNeedsPassword)
             }
+            TextField("Command to stop and start", text: $profile.controlCommand, prompt: Text("optional, such as sudo systemctl ACTION NAME"))
+            Toggle("sudo asks for the password", isOn: $profile.updateNeedsPassword)
             TextField("Name of the container", text: $profile.containerName, prompt: Text("optional, otherwise the one that has the port"))
             TextField("Command for messages on the server", text: $profile.logCommand, prompt: Text("optional, such as journalctl -u NAME -n 300"))
             number("Port on the server", $profile.hostPort)
             health
-        } footer: { Text((management == .command ? "The app runs this command on the server and shows the state." : "The app shows the state and the messages.") + " It never touches the container, the web server or the DNS record.").foregroundStyle(.secondary) }
+        } footer: { Text((management == .command ? "The app runs this command on the server and shows the state." : "The app shows the state and the messages.") + " It never touches the web server or the DNS record. In the command to stop and start, ACTION stands for stop, start or restart. You need it only for containers of root and services without a container.").foregroundStyle(.secondary) }
     }
 
     private var healthOnly: some View {

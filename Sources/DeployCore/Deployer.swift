@@ -45,7 +45,20 @@ public struct SiteStatus: Equatable, Sendable {
     public var certificateUntil: Date?
     public var addresses: [String] = []
     public var error = ""
+    /// State of the service of a site that the app has deployed: "active", "inactive", "failed" …, otherwise empty
+    public var service = ""
     public init() {}
+
+    /// What makes sense in this state
+    public func actions(_ p: Profile) -> [ControlAction] {
+        if p.isHealthOnly || !error.isEmpty { return [] }
+        if !p.isExternal && service.isEmpty { return [] }
+        if container.isEmpty && p.isExternal {
+            // The app can't see the container, only whether it answers. If it doesn't, it may have ended or hang
+            return p.controlCommand.isEmpty ? [] : answers ? [.stop, .restart] : [.start, .stop, .restart]
+        }
+        return container == "running" || service == "activating" ? [.stop, .restart] : [.start]
+    }
     public var answers: Bool { (200..<400).contains(httpCode) }
 }
 
@@ -283,6 +296,22 @@ public struct Deployer: Sendable {
         try await start(p, server(p), image: p.previousImage)
     }
 
+    // MARK: Stop and start
+
+    public func control(_ p: Profile, _ action: ControlAction, password: String = "") async throws {
+        try Check.validate(p)
+        if p.isHealthOnly { throw DeployError("The app only checks whether this service answers.") }
+        let server = server(p)
+        try step(["start": "Start the container", "stop": "Stop the container", "restart": "Restart the container"][action.rawValue]!)
+        if p.isExternal && !p.controlCommand.isEmpty {
+            if p.controlNeedsPassword && (password.isEmpty || !Check.isSingleLine(password)) { throw DeployError("Enter your password for sudo on \(p.sshHost).") }
+            try await server.run(Scripts.updateCommand(p.controlCommand.replacingOccurrences(of: "ACTION", with: action.rawValue), password: p.controlNeedsPassword ? password : nil))
+        } else {
+            try await server.run(p.isExternal ? Scripts.control(container: p.shownContainer, port: p.hostPort, action) : Scripts.control(unit: p.unitName, action))
+        }
+        if action != .stop { try await health(p, server) }
+    }
+
     // MARK: Removal
 
     /// Removes everything of the site from the server except its data and backups. Returns where they are
@@ -335,6 +364,7 @@ public struct Deployer: Sendable {
                 if parts.count >= 3 { status.container = parts[0]; status.httpCode = Int(parts[1]) ?? 0; status.hasPrevious = parts[2] == "1" }
                 if parts.count >= 5 { status.image = parts[3]; status.started = String(parts[4].prefix(16)) }
                 if parts.count >= 6 { status.digests = Set(parts[5].split(separator: " ").compactMap { $0.split(separator: "@").last.map(String.init) }.filter(Registry.isDigest)) }
+                if parts.count >= 7 { status.service = parts[6] }
                 found[p.id] = status
             }
         } catch {

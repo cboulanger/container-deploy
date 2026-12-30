@@ -90,6 +90,7 @@ public enum Check {
         require((5...1800).contains(p.healthTimeout), "The time for the health check must be between 5 and 1800 seconds.")
         if p.isExternal {
             require(isSingleLine(p.updateCommand), "The update command must be a single line.")
+            require(p.controlCommand.isEmpty || (isSingleLine(p.controlCommand) && p.controlCommand.contains("ACTION")), "The command to stop and start must be a single line with the word ACTION.")
             require(isSingleLine(p.logCommand), "The command for messages must be a single line.")
             require(p.containerName.isEmpty || isVolumeName(p.containerName), "The name of the container is not valid.")
             require(p.hostPort != 0, "Enter the port on the server, so that the app finds the container.")

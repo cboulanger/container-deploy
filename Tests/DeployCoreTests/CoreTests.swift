@@ -349,6 +349,38 @@ final class DeployerTests: XCTestCase {
         for wrong in ["ftp://a/x", "http://-a/x", "http://a/x y", "http://a/$(id)", "file:///etc/passwd", "http://u@a/", "http://a:99999/", "x"] { p.healthURL = wrong; XCTAssertFalse(Check.problems(of: p).isEmpty, wrong) }
     }
 
+    func testStopAndStart() async throws {
+        var p = sample(); p.hostPort = 8001
+        let runner = FakeRunner { _, _, _ in CommandResult(status: 0, output: "", errors: "") }
+        let deployer = Deployer(settings: Settings(), runner: runner)
+        try await deployer.control(p, .stop)
+        // No health check after a stop
+        XCTAssertEqual(runner.calls.count, 1); XCTAssertTrue(runner.calls[0].input.contains("container-deploy-demo.example.org")); XCTAssertTrue(runner.calls[0].input.contains("'stop'"))
+        try await deployer.control(p, .restart)
+        XCTAssertEqual(runner.calls.count, 3)
+
+        var status = SiteStatus()
+        XCTAssertEqual(status.actions(p), [])
+        status.service = "inactive"; XCTAssertEqual(status.actions(p), [.start])
+        status.service = "activating"; XCTAssertEqual(status.actions(p), [.stop, .restart])
+        status.service = "active"; status.container = "running"; XCTAssertEqual(status.actions(p), [.stop, .restart])
+
+        // A container of root
+        p.updateCommand = "./update"; status = SiteStatus(); status.httpCode = 200
+        XCTAssertEqual(status.actions(p), [])
+        p.controlCommand = "sudo systemctl ACTION rag"; XCTAssertEqual(status.actions(p), [.stop, .restart])
+        status.httpCode = 0; XCTAssertEqual(status.actions(p), [.start, .stop, .restart])
+        XCTAssertFalse(p.controlNeedsPassword)
+        try await deployer.control(p, .stop)
+        XCTAssertTrue(runner.calls.last!.input.contains("sudo systemctl stop rag"))
+        p.updateNeedsPassword = true
+        let before = runner.calls.count
+        let refused = await message { try await deployer.control(p, .stop) }
+        XCTAssertTrue(refused.contains("password")); XCTAssertEqual(runner.calls.count, before)
+        p.controlCommand = "reboot"; XCTAssertFalse(Check.problems(of: p).isEmpty)
+        p.updateCommand = ""; p.healthURL = "http://a/b"; status.httpCode = 200; XCTAssertEqual(status.actions(p), [])
+    }
+
     func testImageUpdate() async {
         let d = { (c: Character) in "sha256:" + String(repeating: c, count: 64) }
         let runner = FakeRunner { _, arguments, input in

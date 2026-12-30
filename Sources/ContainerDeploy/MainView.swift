@@ -42,7 +42,7 @@ struct MainView: View {
                 case .output(let id): TextSheet(title: model.runs[id]?.title ?? "", text: (model.runs[id]?.lines ?? []).joined(separator: "\n"), file: model.runs[id]?.logFile)
                 case .delete(let profile): DeleteView(profile: profile)
                 case .remove(let p): RemoveView(profile: p)
-                case .password(let profile): UpdateView(profile: profile)
+                case .password(let profile, let action): UpdateView(profile: profile, action: action)
                 case .importing(let items): ImportView(items: items)
                 case .exporting(let ids): ExportView(chosen: ids)
                 }
@@ -86,7 +86,14 @@ struct SiteState {
             (color, text) = status.answers ? (.green, "running") : (.red, "does not answer")
         } else if status.container == "running" && status.answers { (color, text) = (.green, "running")
         } else if status.container == "running" { (color, text) = (.orange, "running, but does not answer")
-        } else if status.container.isEmpty { (color, text) = (.secondary, "not deployed yet") } else { (color, text) = (.red, status.container) }
+        } else if status.container.isEmpty {
+            switch status.service {
+            case "": (color, text) = (.secondary, "not deployed yet")
+            case "inactive": (color, text) = (.secondary, "stopped")
+            case "failed": (color, text) = (.red, "failed")
+            default: (color, text) = (.orange, "starting")
+            }
+        } else { (color, text) = (.red, status.container == "exited" ? "stopped" : status.container) }
     }
 }
 
@@ -138,7 +145,8 @@ struct SiteView: View {
 
     private var status: SiteStatus? { model.statuses[profile.id] }
     private var run: Run? { model.runs[profile.id] }
-    private var isDeployed: Bool { !(status?.container ?? "").isEmpty }
+    private var isDeployed: Bool { !(status?.container ?? "").isEmpty || !(status?.service ?? "").isEmpty }
+    @State private var asksToStop = false
 
     var body: some View {
         ScrollView {
@@ -158,21 +166,35 @@ struct SiteView: View {
     }
 
     private var actions: some View {
-        HStack {
-            if profile.onlyShown || profile.isHealthOnly {
-                // Nothing to deploy or update here
-            } else if isDeployed || profile.isExternal {
-                Button("Update") { model.askAndUpdate(profile) }.buttonStyle(.borderedProminent).help("Download and start the newest image of the tag")
-                if !profile.isExternal { Button("Apply Changes…") { model.preparePlan(profile) }.help("Bring the server up to date with the profile") }
-            } else {
-                Button("Deploy…") { model.preparePlan(profile) }.buttonStyle(.borderedProminent)
+        VStack(alignment: .leading, spacing: 8) {
+            if !profile.isHealthOnly {
+                HStack {
+                    if profile.onlyShown {
+                        // Nothing to deploy or update here
+                    } else if isDeployed || profile.isExternal {
+                        Button("Update") { model.askAndUpdate(profile) }.buttonStyle(.borderedProminent).help("Download and start the newest image of the tag")
+                        if !profile.isExternal { Button("Apply Changes…") { model.preparePlan(profile) }.help("Bring the server up to date with the profile") }
+                    } else {
+                        Button("Deploy…") { model.preparePlan(profile) }.buttonStyle(.borderedProminent)
+                    }
+                    Button("Open") { if let url = URL(string: "https://\(profile.domain)") { NSWorkspace.shared.open(url) } }
+                    Button("Logs") { model.showLogs(profile) }.disabled(!isDeployed && profile.logCommand.isEmpty)
+                }
             }
-            if !profile.isHealthOnly { Button("Open") { if let url = URL(string: "https://\(profile.domain)") { NSWorkspace.shared.open(url) } }
-                Button("Logs") { model.showLogs(profile) }.disabled(!isDeployed && profile.logCommand.isEmpty) }
-            Button("Edit Profile") { model.edit(profile) }
-            if profile.isOnServer { Button("Remove…", role: .destructive) { model.sheet = .remove(profile) }.help("Remove everything from the server except the data") }
+            HStack {
+                ForEach(status?.actions(profile) ?? [], id: \.self) { action in
+                    Button(action == .stop ? "Stop…" : action.title) { if action == .stop { asksToStop = true } else { model.askAndControl(profile, action) } }
+                }
+                Button("Edit Profile") { model.edit(profile) }
+                if profile.isOnServer { Button("Remove…", role: .destructive) { model.sheet = .remove(profile) }.help("Remove everything from the server except the data") }
+            }
         }
         .disabled(model.isBusy(profile))
+        .confirmationDialog("Stop \(profile.domain)?", isPresented: $asksToStop) {
+            Button("Stop", role: .destructive) { model.askAndControl(profile, .stop) }
+        } message: {
+            Text("The site is offline until you start it again." + " It may also start when the server restarts.")
+        }
     }
 
     private var state: some View {
